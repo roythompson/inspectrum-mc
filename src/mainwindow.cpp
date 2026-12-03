@@ -521,7 +521,7 @@ void MainWindow::openFile(QString fileName)
             dock->resetTimeZoom();
             input = loaded;
             looseInputs = {loaded};
-            looseInputLabels = {QFileInfo(fileName).completeBaseName()};
+            looseInputLabels = QStringList{QFileInfo(fileName).completeBaseName()};
             collection.reset();
             const std::vector<PlotChannel> channels{
                 PlotChannel{input, QString()},

@@ -1483,7 +1483,7 @@ void AnnotationTimeline::showOnlyAnnotationValue(
 {
     if (shown.size() == 1 && shown.front() == value && hidden.empty())
         return;
-    shown = {value};
+    shown = QStringList{value};
     // Exclusions on this same field are either redundant or contradictory once
     // an exact inclusion is selected. Keep filters on the other fields intact.
     hidden.clear();
