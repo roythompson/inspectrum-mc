@@ -22,7 +22,9 @@
 
 #include <QGraphicsView>
 #include <QPaintEvent>
+#include <QList>
 #include <QSet>
+#include <QTimer>
 
 #include "collectionchannelcolor.h"
 #include "cursors.h"
@@ -65,6 +67,8 @@ signals:
     void annotationActivated(quint64 sample, int channel,
                              double frequencyOffsetHz, int annotationIndex);
     void addFileRequested();
+    // Channel indices from the top of the stacked layout to the bottom.
+    void collectionChannelOrderChanged(const QList<int> &order);
 
 public slots:
     void cursorsMoved();
@@ -82,6 +86,7 @@ public slots:
     void setPowerMin(int power);
     void setPowerMax(int power);
     void setCollectionChannelVisible(int channel, bool visible);
+    void setCollectionChannelOrder(const QList<int> &order);
     void setCollectionChannelsOverlaid(bool overlay);
     void setCollectionOverlayColorized(bool colorized);
     void setCollectionOverlayColorMode(int mode);
@@ -148,6 +153,8 @@ private:
     int channelDropBefore = -1;
     int channelDropIndicatorY = 0;
     bool channelHeaderHovered = false;
+    int channelDragY = 0;
+    QTimer channelDragScrollTimer;
 
     void addPlot(Plot *plot);
     void emitTimeSelection();
@@ -177,6 +184,7 @@ private:
     int channelHeaderAt(const QPoint &pos) const;
     int channelDropTargetAt(int viewportY, int *indicatorY) const;
     bool handleChannelDrag(QEvent::Type type, QMouseEvent *event);
+    void autoScrollChannelDrag();
     int wholeFileTimeDecimation() const;
     int minimumTimeZoomExponent() const;
     void updateTimeZoomRange();

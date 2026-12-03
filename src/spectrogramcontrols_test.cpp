@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QDockWidget>
 #include <QLabel>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QScrollArea>
 
@@ -66,6 +67,39 @@ int main(int argc, char **argv)
                                    QString(), true);
         require(hoverFrequency->text() == "+7.800000 MHz",
                 "relative hover frequency was not displayed as a signed offset");
+
+        controls->setCollectionChannels({
+            QStringLiteral("Channel A"), QStringLiteral("Channel B"),
+            QStringLiteral("Channel C"),
+        });
+        auto channelList = controls->findChild<QListWidget *>("collectionChannelList");
+        require(channelList != nullptr && channelList->count() == 3
+                    && channelList->dragDropMode() == QAbstractItemView::InternalMove,
+                "collection channels were not shown as a draggable list");
+        QList<int> emittedOrder;
+        QObject::connect(controls, &SpectrogramControls::collectionChannelOrderChanged,
+                         [&emittedOrder](const QList<int> &order) { emittedOrder = order; });
+        channelList->insertItem(0, channelList->takeItem(2));
+        require(emittedOrder == QList<int>({2, 0, 1}),
+                "moving a channel in the list did not report the new order");
+
+        emittedOrder.clear();
+        controls->setCollectionChannelOrder({1, 2, 0});
+        require(channelList->item(0)->text() == "Channel B"
+                    && channelList->item(2)->text() == "Channel A"
+                    && emittedOrder.isEmpty(),
+                "an order applied from the spectrogram was not shown or was echoed back");
+
+        int toggledChannel = -1;
+        bool toggledVisible = true;
+        QObject::connect(controls, &SpectrogramControls::collectionChannelVisibilityChanged,
+                         [&](int channel, bool visible) {
+                             toggledChannel = channel;
+                             toggledVisible = visible;
+                         });
+        channelList->item(0)->setCheckState(Qt::Unchecked);
+        require(toggledChannel == 1 && !toggledVisible,
+                "unchecking a reordered list row hid the wrong channel");
 
         auto bottomDock = new QDockWidget(QStringLiteral("Annotations"), &window);
         auto bottomContents = new QWidget(bottomDock);

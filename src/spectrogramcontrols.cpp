@@ -79,6 +79,26 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
         new QLabel(tr("Overlay colors:"), overlayColorModeWidget));
     overlayColorModeLayout->addWidget(collectionOverlayColorModeComboBox, 1);
     collectionLayout->addWidget(overlayColorModeWidget);
+    collectionChannelList = new QListWidget(collectionGroupBox);
+    collectionChannelList->setObjectName(QStringLiteral("collectionChannelList"));
+    collectionChannelList->setDragDropMode(QAbstractItemView::InternalMove);
+    collectionChannelList->setDefaultDropAction(Qt::MoveAction);
+    collectionChannelList->setSelectionMode(QAbstractItemView::SingleSelection);
+    collectionChannelList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    collectionChannelList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    collectionChannelList->setTextElideMode(Qt::ElideRight);
+    collectionChannelList->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    // Look like plain checkboxes on the panel: no frame, background or row highlight.
+    collectionChannelList->setFrameShape(QFrame::NoFrame);
+    collectionChannelList->setAttribute(Qt::WA_MacShowFocusRect, false);
+    collectionChannelList->viewport()->setAutoFillBackground(false);
+    QPalette channelListPalette = collectionChannelList->palette();
+    channelListPalette.setColor(QPalette::Base, Qt::transparent);
+    channelListPalette.setColor(QPalette::Highlight, Qt::transparent);
+    channelListPalette.setColor(QPalette::HighlightedText,
+                                channelListPalette.color(QPalette::Text));
+    collectionChannelList->setPalette(channelListPalette);
+    collectionLayout->addWidget(collectionChannelList);
     collectionGroupBox->setVisible(false);
     layout->addRow(collectionGroupBox);
 
@@ -278,6 +298,26 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
                 updateCollectionChannelColors();
                 emit collectionOverlayColorModeChanged(index);
             });
+    connect(collectionChannelList, &QListWidget::itemChanged, this,
+            [this](QListWidgetItem *item) {
+                if (updatingCollectionChannelList)
+                    return;
+                emit collectionChannelVisibilityChanged(
+                    item->data(Qt::UserRole).toInt(),
+                    item->checkState() == Qt::Checked);
+            });
+    // Dragging needs a selected row, but a lasting one would hide its channel color.
+    connect(collectionChannelList, &QListWidget::itemClicked,
+            collectionChannelList, &QListWidget::clearSelection);
+    // Depending on the Qt version a drop is reported as a move or as an
+    // insert followed by a remove, so every row change is checked.
+    const auto model = collectionChannelList->model();
+    connect(model, &QAbstractItemModel::rowsMoved,
+            this, [this] { collectionChannelListRowsChanged(); });
+    connect(model, &QAbstractItemModel::rowsInserted,
+            this, [this] { collectionChannelListRowsChanged(); });
+    connect(model, &QAbstractItemModel::rowsRemoved,
+            this, [this] { collectionChannelListRowsChanged(); });
 }
 
 void SpectrogramControls::setFrequencyInformation(
@@ -321,10 +361,14 @@ void SpectrogramControls::tuneFrequencyChanged(const QString &text)
 void SpectrogramControls::setCollectionChannels(
     const QStringList &labels, bool preserveSettings)
 {
-    std::vector<bool> previousVisibility;
-    previousVisibility.reserve(collectionChannelCheckBoxes.size());
-    for (auto checkBox : collectionChannelCheckBoxes)
-        previousVisibility.push_back(checkBox->isChecked());
+    std::vector<bool> previousVisibility(
+        static_cast<std::size_t>(collectionChannelList->count()), true);
+    for (int row = 0; row < collectionChannelList->count(); ++row) {
+        const auto item = collectionChannelList->item(row);
+        previousVisibility[static_cast<std::size_t>(item->data(Qt::UserRole).toInt())]
+            = item->checkState() == Qt::Checked;
+    }
+    const QList<int> previousOrder = collectionChannelOrder;
     clearCollectionChannels();
 
     if (!preserveSettings) {
@@ -343,32 +387,102 @@ void SpectrogramControls::setCollectionChannels(
     collectionColorizeCheckBox->setEnabled(!labels.isEmpty());
     updateCollectionColorControls();
 
-    for (int index = 0; index < labels.size(); ++index) {
-        auto checkBox = new QCheckBox(labels[index], collectionGroupBox);
-        checkBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        checkBox->setToolTip(labels[index]);
-        checkBox->setChecked(
-            index >= static_cast<int>(previousVisibility.size())
-            || previousVisibility[static_cast<std::size_t>(index)]);
-        connect(checkBox, &QCheckBox::toggled, this,
-                [this, index](bool checked) {
-                    emit collectionChannelVisibilityChanged(index, checked);
-                });
-        collectionLayout->addWidget(checkBox);
-        collectionChannelCheckBoxes.push_back(checkBox);
+    // Added files keep the user's order and join at the bottom.
+    QList<int> order;
+    if (preserveSettings) {
+        for (int channel : previousOrder) {
+            if (channel < labels.size())
+                order.append(channel);
+        }
     }
+    for (int channel = order.size(); channel < labels.size(); ++channel)
+        order.append(channel);
+
+    updatingCollectionChannelList = true;
+    for (int channel : order) {
+        auto item = new QListWidgetItem(labels[channel]);
+        item->setData(Qt::UserRole, channel);
+        item->setToolTip(labels[channel]);
+        item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable
+                       | Qt::ItemIsUserCheckable | Qt::ItemIsDragEnabled);
+        item->setCheckState(
+            channel >= static_cast<int>(previousVisibility.size())
+                || previousVisibility[static_cast<std::size_t>(channel)]
+            ? Qt::Checked : Qt::Unchecked);
+        collectionChannelList->addItem(item);
+    }
+    collectionChannelOrder = order;
+    updatingCollectionChannelList = false;
+    resizeCollectionChannelList();
     collectionGroupBox->setVisible(!labels.isEmpty());
     updateCollectionChannelColors();
 }
 
 void SpectrogramControls::clearCollectionChannels()
 {
-    for (auto checkBox : collectionChannelCheckBoxes) {
-        collectionLayout->removeWidget(checkBox);
-        delete checkBox;
-    }
-    collectionChannelCheckBoxes.clear();
+    updatingCollectionChannelList = true;
+    collectionChannelList->clear();
+    updatingCollectionChannelList = false;
+    collectionChannelOrder.clear();
     collectionGroupBox->setVisible(false);
+}
+
+QListWidgetItem *SpectrogramControls::collectionChannelItem(int channel) const
+{
+    for (int row = 0; row < collectionChannelList->count(); ++row) {
+        if (collectionChannelList->item(row)->data(Qt::UserRole).toInt() == channel)
+            return collectionChannelList->item(row);
+    }
+    return nullptr;
+}
+
+QList<int> SpectrogramControls::collectionChannelListOrder() const
+{
+    QList<int> order;
+    for (int row = 0; row < collectionChannelList->count(); ++row)
+        order.append(collectionChannelList->item(row)->data(Qt::UserRole).toInt());
+    return order;
+}
+
+void SpectrogramControls::collectionChannelListRowsChanged()
+{
+    if (updatingCollectionChannelList
+        || collectionChannelList->count() != collectionChannelOrder.size())
+        return;
+    const QList<int> order = collectionChannelListOrder();
+    if (order == collectionChannelOrder)
+        return;
+    collectionChannelOrder = order;
+    collectionChannelList->clearSelection();
+    emit collectionChannelOrderChanged(order);
+}
+
+void SpectrogramControls::setCollectionChannelOrder(const QList<int> &order)
+{
+    if (order.size() != collectionChannelList->count() || order == collectionChannelOrder)
+        return;
+    std::vector<QListWidgetItem *> items;
+    for (int channel : order) {
+        const auto item = collectionChannelItem(channel);
+        if (!item)
+            return;
+        items.push_back(item);
+    }
+    updatingCollectionChannelList = true;
+    while (collectionChannelList->count() > 0)
+        collectionChannelList->takeItem(0);
+    for (auto item : items)
+        collectionChannelList->addItem(item);
+    collectionChannelOrder = order;
+    updatingCollectionChannelList = false;
+}
+
+void SpectrogramControls::resizeCollectionChannelList()
+{
+    int height = 2 * collectionChannelList->frameWidth();
+    for (int row = 0; row < collectionChannelList->count(); ++row)
+        height += collectionChannelList->sizeHintForRow(row);
+    collectionChannelList->setFixedHeight(height);
 }
 
 void SpectrogramControls::updateCollectionChannelColors()
@@ -377,13 +491,16 @@ void SpectrogramControls::updateCollectionChannelColors()
     const bool rgbMix = collectionLayoutComboBox->currentIndex() == 1
         && collectionOverlayColorModeComboBox->currentIndex()
             == static_cast<int>(CollectionOverlayColorMode::RgbMix);
-    for (std::size_t index = 0; index < collectionChannelCheckBoxes.size(); ++index) {
-        const char *color = rgbMix ? collectionRgbChannelColorName(index)
-                                   : collectionChannelColorName(index);
-        collectionChannelCheckBoxes[index]->setStyleSheet(colorized
-            ? QString("QCheckBox { color: %1; }").arg(color)
-            : QString());
+    updatingCollectionChannelList = true;
+    for (int row = 0; row < collectionChannelList->count(); ++row) {
+        const auto item = collectionChannelList->item(row);
+        const auto channel = static_cast<std::size_t>(item->data(Qt::UserRole).toInt());
+        const char *color = rgbMix ? collectionRgbChannelColorName(channel)
+                                   : collectionChannelColorName(channel);
+        item->setData(Qt::ForegroundRole,
+                      colorized ? QVariant(QColor(color)) : QVariant());
     }
+    updatingCollectionChannelList = false;
 }
 
 void SpectrogramControls::updateCollectionColorControls()
@@ -598,9 +715,8 @@ void SpectrogramControls::setMinimumTimeZoomExponent(int exponent,
 
 void SpectrogramControls::showCollectionChannel(int channel)
 {
-    if (channel < 0 || channel >= static_cast<int>(collectionChannelCheckBoxes.size()))
-        return;
-    collectionChannelCheckBoxes[channel]->setChecked(true);
+    if (const auto item = collectionChannelItem(channel))
+        item->setCheckState(Qt::Checked);
 }
 
 void SpectrogramControls::setHoverPosition(

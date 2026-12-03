@@ -165,6 +165,10 @@ MainWindow::MainWindow()
     connect(dock->cursorSymbolsSpinBox, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), plots, &PlotView::setCursorSegments);
     connect(dock, &SpectrogramControls::collectionChannelVisibilityChanged,
             plots, &PlotView::setCollectionChannelVisible);
+    connect(dock, &SpectrogramControls::collectionChannelOrderChanged,
+            plots, &PlotView::setCollectionChannelOrder);
+    connect(plots, &PlotView::collectionChannelOrderChanged,
+            dock, &SpectrogramControls::setCollectionChannelOrder);
     connect(dock, &SpectrogramControls::collectionOverlayChanged,
             plots, &PlotView::setCollectionChannelsOverlaid);
     connect(dock, &SpectrogramControls::collectionOverlayColorizedChanged,

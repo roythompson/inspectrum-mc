@@ -30,6 +30,8 @@
 #include <QComboBox>
 #include <QGroupBox>
 #include <QLabel>
+#include <QList>
+#include <QListWidget>
 #include <QStringList>
 #include <QVBoxLayout>
 
@@ -51,6 +53,8 @@ signals:
     void fftOrZoomChanged(int fftSize, int zoomLevel, int timeDecimation);
     void openFiles(QStringList fileNames);
     void collectionChannelVisibilityChanged(int channel, bool visible);
+    // Channel indices from the top of the list to the bottom.
+    void collectionChannelOrderChanged(const QList<int> &order);
     void collectionOverlayChanged(bool overlay);
     void collectionOverlayColorizedChanged(bool colorized);
     void collectionOverlayColorModeChanged(int mode);
@@ -64,6 +68,7 @@ public slots:
     void zoomOut();
     void enableAnnotations(bool enabled);
     void showCollectionChannel(int channel);
+    void setCollectionChannelOrder(const QList<int> &order);
     void setHoverPosition(quint64 sample, double timeSeconds,
                           double frequencyHz, QString utcTime, bool valid);
     void setTimeZoomExponent(int exponent);
@@ -88,7 +93,13 @@ private:
     QCheckBox *collectionColorizeCheckBox;
     QComboBox *collectionOverlayColorModeComboBox;
     QVBoxLayout *collectionLayout;
-    std::vector<QCheckBox *> collectionChannelCheckBoxes;
+    QListWidget *collectionChannelList;
+    QList<int> collectionChannelOrder;
+    bool updatingCollectionChannelList = false;
+    QListWidgetItem *collectionChannelItem(int channel) const;
+    QList<int> collectionChannelListOrder() const;
+    void collectionChannelListRowsChanged();
+    void resizeCollectionChannelList();
     void updateCollectionChannelColors();
     void updateCollectionColorControls();
     void clearCursorLabels();

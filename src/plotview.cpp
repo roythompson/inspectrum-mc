@@ -53,6 +53,9 @@ PlotView::PlotView(std::shared_ptr<SampleSource<std::complex<float>>> input)
     viewport()->setMouseTracking(true);
     enableCursors(false);
     connect(&cursors, &Cursors::cursorsMoved, this, &PlotView::cursorsMoved);
+    channelDragScrollTimer.setInterval(30);
+    connect(&channelDragScrollTimer, &QTimer::timeout,
+            this, &PlotView::autoScrollChannelDrag);
 
     enableScales(true);
     enableAnnotations(true);
@@ -74,6 +77,7 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
     draggedChannel = -1;
     channelDropBefore = -1;
     channelHeaderHovered = false;
+    channelDragScrollTimer.stop();
     viewport()->unsetCursor();
     emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
     if (mainSampleSource)
@@ -503,8 +507,9 @@ bool PlotView::handleChannelDrag(QEvent::Type type, QMouseEvent *event)
         if (channel < 0)
             return false;
         draggedChannel = channel;
-        channelDropBefore = channelDropTargetAt(event->pos().y(),
-                                                &channelDropIndicatorY);
+        channelDragY = event->pos().y();
+        channelDropBefore = channelDropTargetAt(channelDragY, &channelDropIndicatorY);
+        channelDragScrollTimer.start();
         viewport()->setCursor(Qt::SizeVerCursor);
         viewport()->update();
         return true;
@@ -512,8 +517,8 @@ bool PlotView::handleChannelDrag(QEvent::Type type, QMouseEvent *event)
 
     if (type == QEvent::MouseMove) {
         if (draggedChannel >= 0) {
-            channelDropBefore = channelDropTargetAt(event->pos().y(),
-                                                    &channelDropIndicatorY);
+            channelDragY = event->pos().y();
+            channelDropBefore = channelDropTargetAt(channelDragY, &channelDropIndicatorY);
             viewport()->update();
             return true;
         }
@@ -535,12 +540,53 @@ bool PlotView::handleChannelDrag(QEvent::Type type, QMouseEvent *event)
         draggedChannel = -1;
         channelDropBefore = -1;
         channelHeaderHovered = false;
+        channelDragScrollTimer.stop();
         viewport()->setCursor(Qt::OpenHandCursor);
         channelLayout.moveChannelBefore(channel, before);
         updateView();
+        QList<int> order;
+        for (std::size_t index : channelLayout.displayOrder())
+            order.append(static_cast<int>(index));
+        emit collectionChannelOrderChanged(order);
         return true;
     }
     return false;
+}
+
+// Rows are often taller than the window, so scroll while the pointer is near an edge.
+void PlotView::autoScrollChannelDrag()
+{
+    if (draggedChannel < 0) {
+        channelDragScrollTimer.stop();
+        return;
+    }
+    const int margin = 40;
+    const int top = timeRulerHeight() + margin;
+    const int bottom = viewport()->height() - margin;
+    int step = 0;
+    if (channelDragY < top)
+        step = -(std::min(2 * margin, top - channelDragY) / 2 + 1);
+    else if (channelDragY > bottom)
+        step = std::min(2 * margin, channelDragY - bottom) / 2 + 1;
+    if (step == 0)
+        return;
+    verticalScrollBar()->setValue(verticalScrollBar()->value() + step);
+    channelDropBefore = channelDropTargetAt(channelDragY, &channelDropIndicatorY);
+    viewport()->update();
+}
+
+void PlotView::setCollectionChannelOrder(const QList<int> &order)
+{
+    std::vector<std::size_t> displayOrder;
+    for (int channel : order) {
+        if (channel < 0)
+            return;
+        displayOrder.push_back(static_cast<std::size_t>(channel));
+    }
+    if (displayOrder == channelLayout.displayOrder()
+        || !channelLayout.setDisplayOrder(displayOrder))
+        return;
+    updateView();
 }
 
 int PlotView::minimumTimeZoomExponent() const
