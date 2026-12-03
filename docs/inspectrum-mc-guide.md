@@ -1,0 +1,327 @@
+# inspectrum-mc user guide
+
+This guide covers the features inspectrum-mc adds to
+[inspectrum](https://github.com/miek/inspectrum). For building and running, see
+the [README](../README.md).
+
+On macOS, read **Ctrl** as **Command** in the shortcuts below.
+
+- [Opening files](#opening-files)
+- [Channels and layouts](#channels-and-layouts)
+- [Time zoom and max-hold](#time-zoom-and-max-hold)
+- [Readouts and frequency axis](#readouts-and-frequency-axis)
+- [Annotations in the spectrogram](#annotations-in-the-spectrogram)
+- [The Annotations panel](#the-annotations-panel)
+- [Mouse and keyboard reference](#mouse-and-keyboard-reference)
+- [Extension metadata](#extension-metadata)
+
+## Opening files
+
+There are three ways to view several recordings together. Each recording becomes
+a channel on one shared timeline.
+
+| How | What happens |
+|---|---|
+| Open a `.sigmf-collection` file | Every recording in the collection opens as a channel. |
+| Select several files in **File → Open** | The selected recordings open together as channels. |
+| **File → Add file…** (`Ctrl+Shift+O`), or right-click a spectrogram → **Add file…** | The recordings are added to the current session as new channels. |
+
+On the command line, pass several files: `inspectrum-mc a.sigmf-meta b.sigmf-meta`.
+
+**Alignment.** Each recording's SigMF `core:offset` places it on the shared
+timeline. Files without metadata start at sample zero. Areas before a
+recording starts or after it ends are left blank.
+
+**Sample rates must match.** Every channel must have the same sample rate. Files
+without metadata take the rate of the other recordings, or the **Sample rate**
+field.
+
+**Adding files** keeps the current layout, color mode and channel visibility.
+Adding a collection adds all of its recordings. Selecting both the `.sigmf-meta`
+and `.sigmf-data` file of one recording opens it once.
+
+**Open Recent.** **File → Open Recent** lists the ten most recently opened
+recordings and collections, and can be cleared from the same menu.
+
+### SigMF Collection requirements
+
+- Each recording is a separate SigMF Recording with one channel. Interleaved
+  `core:num_channels` data is rejected.
+- Each recording's metadata must match the SHA-512 hash listed in the
+  collection.
+- All recordings must have the same sample rate. Resampling is not supported.
+- Supported datatypes: `cf32_le`, `ci32_le`, `ci16_le`, `ci8`, `cu8`,
+  `rf32_le`, `ri16_le`, `ri8` and `ru8`. Recordings may use different datatypes.
+- SigMF archives (`.sigmf`) are not supported.
+
+A file that breaks one of these rules is rejected with an error message.
+
+## Channels and layouts
+
+Use **Collection channels** in the Controls dock (**View → Controls**,
+`Ctrl+Shift+C`) to show or hide individual channels.
+
+| Control | Effect |
+|---|---|
+| **Stacked** | Each visible channel gets its own spectrogram row. |
+| **Overlay** | All visible channels share one spectrogram. |
+| **Colorize channels** | Gives each channel its own hue, in either layout. The checkbox labels show the same colors. |
+| **Overlay colors** (Overlay only) | How overlapping channels are colored; see below. |
+
+Overlay color modes:
+
+- **Dominant channel**: each pixel takes the hue of its strongest channel. A
+  saturated color means one channel clearly wins; similar strengths fade toward
+  gray or white.
+- **RGB mix**: the first three channels map to red, green and blue. Two
+  channels overlapping show yellow, magenta or cyan; all three show white.
+- **Blended hues**: channels are added together with equal weight.
+
+Opening a new collection shows every channel again and resets to **Stacked**
+with the standard palette. **Dominant channel** is preselected for the next time
+you switch to **Overlay**.
+
+## Time zoom and max-hold
+
+The time zoom slider goes below 1:1, down to a **Fit** level that shows the
+whole recording or collection in the window. Levels between 1:1 and Fit are
+powers of two; Fit itself is the exact level that fits the window. Resizing the
+window recalculates it. Every newly opened file starts at **1:1**.
+
+Below 1:1, each screen column shows the **maximum** power in each frequency bin
+over the FFT frames it covers, so short bursts stay visible. An amber
+**max-hold** badge on the zoom control and the plot shows when this is active.
+
+- Dragging the slider through max-hold levels updates the plot when you release
+  it. Levels from 1:1 upward update while you drag.
+- Levels beyond 1:16 render in the background. The plot stays usable and fills
+  in from left to right; the badge reads **POPULATING** until it is complete.
+  Panning to a new area moves that area to the front of the queue.
+
+Other ways to zoom in time:
+
+- **Ctrl+drag** across the spectrogram draws a cyan selection. Releasing zooms
+  to the nearest level that fits it and centers it. Frequency is unchanged.
+- **Ctrl+click** zooms out one 2× step around the clicked time, stopping at Fit.
+- **Double-click** fits the whole recording or collection and jumps to its
+  start.
+
+## Readouts and frequency axis
+
+The Controls dock shows readouts for the spectrogram pixel under the pointer:
+
+| Readout | Shows |
+|---|---|
+| **Hover time** | Time from the start, and the exact sample index. At max-hold levels, the center of the interval the column covers. |
+| **Hover UTC** | Absolute UTC time, calculated from the nearest timestamped SigMF capture or annotation. Unavailable if the file has no UTC timing. |
+| **Hover frequency** | Absolute frequency under the pointer. |
+
+When a capture has `core:frequency`, **Tune frequency** shows it and new
+sessions label the frequency axis in absolute RF frequency. The **Absolute
+frequency** checkbox switches between absolute frequencies and offsets from the
+center. For files without frequency metadata, type a tune frequency in hertz to
+enable absolute labels. If the recording changes frequency, the axis uses the
+frequency in effect at the left edge of the view. Adding a channel keeps the
+current choice.
+
+## Annotations in the spectrogram
+
+SigMF annotations are drawn on the spectrogram. Standard annotations have a
+white outline. Events from [extension metadata](#extension-metadata) are
+colored:
+
+| Color | Event |
+|---|---|
+| Amber | Calibration |
+| Red | Invalid data |
+| Blue | Frequency change (context) |
+| Magenta | Packet gap |
+| Light gray | State/event update |
+| Bright red | The selected annotation |
+
+- Labels of nearby annotations are staggered so they don't overlap. When there
+  isn't room, a label is shortened or hidden, but its marker stays clickable and
+  the full details are in the annotation table.
+- Long calibration and invalid-data intervals are drawn as compact labeled bars
+  with start and end lines, so they don't cover the signal.
+- **Display Annotations** in the Controls dock hides or shows the markers in the
+  spectrogram and the timeline overview. The table, magnitude envelopes and
+  navigation stay available.
+
+## The Annotations panel
+
+Open or close the panel with **View → Annotations** (`Ctrl+Shift+A`). It sits
+at the bottom of the main window and has two parts: a timeline overview
+and a detail table. Drag the splitter between them to resize, or drag the
+panel's top edge to resize the whole panel. The table stays collapsed for files
+with no annotations.
+
+### Timeline overview
+
+The overview shows the whole recording or collection:
+
+- **One row per channel**, with that channel's event markers. Frequency changes
+  and other point events are thin vertical lines; events with a duration are
+  filled bars.
+- **A magnitude envelope** behind each row, showing where the signal is strong.
+  It is computed in the background and scaled per channel. It is a navigation
+  aid, not a calibrated power measurement.
+- **State tracks** above the channel rows for **Valid data** (invalid-data
+  intervals) and **Calibration**. Matching intervals from several channels are
+  combined into one bar.
+- **A white box** marking the part of the timeline currently shown in the
+  spectrogram. It follows panning and zooming.
+
+| Action | Result |
+|---|---|
+| Click empty space | Centers the spectrogram on that time. |
+| Click a marker | Selects that annotation (see below). |
+| Drag across the overview | Draws an amber selection; releasing zooms to fit it. |
+| Drag the white box | Pans the spectrogram without changing the zoom. |
+| Drag an edge of the white box | Changes the zoom, keeping the opposite edge fixed. |
+
+### Detail table
+
+The table lists annotations in time order, with these columns: Time, UTC Time,
+Δ Time and Δ Samples (since the previous row), Channel, Event, Label, Duration
+(time and samples), Frequency and Comment.
+
+- **UTC Time** shows the annotation's `mc:datetime`, when it has one. For
+  frequency-change annotations without it, the matching capture's
+  `core:datetime` is used. **Time** is always the offset from the start.
+- **Sort** by clicking a column header; equal values stay in time order.
+- **Resize** a column by dragging its header edge. Time columns are refitted
+  each time a new file opens.
+- **Hide a column** by right-clicking its header → **Delete column**. Right-click
+  any header → **Restore deleted columns** to bring them back.
+
+### Selecting and navigating
+
+- Click an annotation in the spectrogram, a marker in the overview, or a table
+  row. The matching row is selected and the spectrogram centers on the
+  annotation's time, channel and frequency without changing the zoom. A hidden
+  channel is shown automatically.
+- **Next annotation** jumps to the next annotation after the selected one when
+  that annotation is in view. Otherwise it starts after the center of the view.
+  It wraps around at the end.
+
+### Filtering
+
+Right-click a marker or any cell in a table row:
+
+- **Show only matches** keeps only annotations with that event, label, channel
+  or exact frequency. Choosing another value in the same column replaces it.
+- **Add filter (hide matches)** hides annotations with that value.
+
+Filters on different columns combine. They apply to the overview, the table and
+**Next annotation**. **Clear filters** above the overview removes them all.
+
+## Mouse and keyboard reference
+
+| Input | Where | Action |
+|---|---|---|
+| `Ctrl+Shift+O` | Anywhere | Add files to the session |
+| `Ctrl+Shift+C` | Anywhere | Show or hide the Controls dock |
+| `Ctrl+Shift+A` | Anywhere | Show or hide the Annotations panel |
+| Ctrl+drag | Spectrogram | Zoom to the selected time range |
+| Ctrl+click | Spectrogram | Zoom out one step |
+| Double-click | Spectrogram | Fit the whole file |
+| Right-click | Spectrogram | **Add file…** |
+| Click | Spectrogram, overview or table | Select an annotation |
+| Right-click | Overview marker or table row | Filter by that value |
+| Drag | Overview | Zoom to the selected time range |
+| Drag the white box | Overview | Pan |
+
+## Extension metadata
+
+inspectrum-mc reads optional extra keys in SigMF metadata to label channels and
+show richer annotations. The keys use the `mc:` namespace by default, for
+example `mc:event`. To read files that use another namespace, start
+inspectrum-mc with `--sigmf-namespace <name>`; for example,
+`--sigmf-namespace acme` reads `acme:event`.
+
+Every key is optional. Files without them open normally.
+
+### Channel keys
+
+Read from each recording's `global` object, or from its entry in a collection's
+`core:streams`. A stream entry takes precedence over the recording's `global`
+object. These keys apply when opening a SigMF Collection.
+
+| Key | Type | Effect |
+|---|---|---|
+| `mc:antenna_role_label` | string | Channel name. |
+| `mc:antenna_role` | string | Channel name, used when there is no `mc:antenna_role_label`. Without either, the recording's file name is used. |
+| `mc:stream_id_hex` | string | Appended to the channel name as `Stream <value>`. |
+| `mc:adrv`, `mc:lane` | integer | Appended as `ADRV<adrv> lane <lane>` when both are present. Read from `global` only. |
+
+### Collection keys
+
+| Key | Where | Type | Effect |
+|---|---|---|---|
+| `mc:offset` | `core:streams` entry | integer | Must equal the recording's `core:offset`; the collection is rejected otherwise. |
+| `mc:timeline_length` | `collection` object | integer | Total timeline length in samples. Must cover every recording. Default: the end of the longest recording. |
+
+### Annotation keys
+
+Read from each entry in a recording's `annotations` array.
+
+| Key | Type | Effect |
+|---|---|---|
+| `mc:event` | string | Event type; see the next table. |
+| `mc:datetime` | string, ISO 8601 UTC | Shown in the **UTC Time** column and used to calculate **Hover UTC**. |
+| `mc:packet_datetime` | string, ISO 8601 UTC | Read, but not currently displayed. |
+| `mc:gps` | object | GPS fix, shown in the Comment column for `gps` events and for `pps` events without a `core:comment`. Fields: `fix_datetime`, `latitude_degrees`, `longitude_degrees`, `altitude_meters`, `speed_over_ground_meters_per_second`, `heading_degrees`, `track_degrees`. |
+| `mc:gps_status` | object | GPS receiver state for `gps` and `pps` events. Fields: `state_name` (e.g. `locked`, `holdover`) and `geolocation_valid` (boolean). |
+| `mc:ins` | object | Inertial navigation fix for `navigation` events, with the same fields as `mc:gps`. When `fix_datetime` can be placed on the timeline, the event is drawn at the fix time rather than at the annotation's sample. |
+| `mc:vrt_state_event_indicators` | object | State flags for `state_event` events: `valid_data_enable`, `valid_data_indicator` and `user_defined`. Bit 0 of `user_defined` means calibration is active. Without `mc:gps_status`, its low four bits give the GPS state: 0 unknown, 1 no fix, 2 acquiring, 3 locked, 4 holdover, 5 stale, 6 alarm. |
+
+Event types (`mc:event`):
+
+| Value | How it is shown |
+|---|---|
+| `calibration` | Amber interval labeled "Calibration active", also on the Calibration track. |
+| `data_invalid` | Red interval labeled "Invalid data", also on the Valid data track. |
+| `context` | Blue frequency-change marker labeled with the center frequency, e.g. "Frequency: 915 MHz". |
+| `gap` | Magenta interval for a gap in the data. |
+| `state_event` | Gray marker labeled with the change, e.g. "Calibration started" or "Valid data enabled". Skipped unless `valid_data_enable` is 1. A marker that just repeats the start of a calibration or invalid-data interval is hidden. |
+| `gps` | Labeled "GPS update", with the fix in the Comment column. |
+| `pps` | Point marker for a pulse-per-second time mark. Its `mc:datetime` anchors UTC times. |
+| `navigation` | Point marker at the INS fix time, with the INS values in the Comment column. |
+| `tune_transition` | Not shown; the `context` marker shows the actual frequency change. |
+| anything else | Shown as a standard annotation. |
+
+Without `mc:event`, the event type is taken from `core:label`. A label such as
+`mc:calibration` gives the event `calibration`. These labels are also
+recognized: `context:…` (context), `gap`, `state_event_indicators`
+(state_event), `GPS update` (gps), and `dropped_fully_overlapped_packet` or
+`trimmed_overlapping_samples` (overlap).
+
+### Example
+
+A recording with a channel name, a calibration interval and a GPS update:
+
+```json
+{
+  "global": {
+    "core:datatype": "ci16_le",
+    "core:sample_rate": 10000000,
+    "core:version": "1.2.6",
+    "mc:antenna_role_label": "Channel A"
+  },
+  "captures": [
+    {"core:sample_start": 0, "core:frequency": 915000000, "core:datetime": "2000-01-01T00:00:00Z"}
+  ],
+  "annotations": [
+    {"core:sample_start": 1000000, "core:sample_count": 500000, "mc:event": "calibration"},
+    {
+      "core:sample_start": 5000000,
+      "core:sample_count": 1,
+      "mc:event": "gps",
+      "mc:datetime": "2000-01-01T00:00:00.5Z",
+      "mc:gps_status": {"state_name": "locked", "geolocation_valid": true},
+      "mc:gps": {"latitude_degrees": 12.3456789, "longitude_degrees": -98.7654321, "altitude_meters": 100.0}
+    }
+  ]
+}
+```

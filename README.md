@@ -21,6 +21,9 @@ like inspectrum.
  * Shared Collection pan, zoom, cursors, FFT, power, scale, and annotation controls
  * Per-channel role headers and calibration/invalid/tune/gap event colors
 
+The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
+the features this fork adds.
+
 ## Install
 inspectrum-mc is not available from any package manager, so build it from
 source as described below. The `inspectrum` packages in Linux distributions,
@@ -88,7 +91,7 @@ Command-line options:
  * `-r`, `--rate <Hz>` - sample rate
  * `-f`, `--format <fmt>` - file format, overriding the file extension
  * `--sigmf-namespace <name>` - SigMF extension namespace (see
-   **Extension metadata** below)
+   [Extension metadata](docs/inspectrum-mc-guide.md#extension-metadata))
 
 ### macOS notes
 
@@ -128,199 +131,15 @@ If an unknown file extension is loaded, inspectrum-mc will default to `*.cf32`.
 
 Note: 64-bit samples will be truncated to 32-bit before processing, as inspectrum-mc only supports 32-bit internally.
 
-### Extension metadata
-Optional SigMF extension keys (`event`, `datetime`, `packet_datetime`, `gps`,
-`gps_status`, `ins`, `vrt_state_event_indicators`, `antenna_role`,
-`antenna_role_label`, `stream_id_hex`, `adrv`, `lane`, `offset`,
-`timeline_length`) are read under the `mc:` namespace, for example
-`mc:event`. Pass `--sigmf-namespace <name>` to read them under a different
-namespace.
+## Using inspectrum-mc
 
-Successfully opened recordings and SigMF Collections appear under **File →
-Open Recent** for quick access across application launches. The list retains
-the ten most recent files and can be cleared from the same menu.
+The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains the
+features this fork adds:
 
-Use **File → Add file…** (`Ctrl+Shift+O`) or right-click a spectrogram and
-choose **Add file…** to append one or more recordings to the current session
-rather than replacing it. Added recordings appear as new channels in the existing
-Stacked or Overlay layout; the current layout, color mode, and visibility of
-existing channels are preserved. Added SigMF Collections contribute all of
-their recordings. Every added channel must use the current sample rate. Its
-SigMF `core:offset` is honored when available; files without offset metadata
-start at sample zero on the common timeline.
-
-Collection support requires separate Recordings with equal sample rates and
-one channel per Dataset. Each Recording can use any supported SigMF datatype:
-`cf32_le`, `ci32_le`, `ci16_le`, `ci8`, `cu8`, `rf32_le`, `ri16_le`, `ri8`, or
-`ru8`. Datatypes may differ between Recordings; each is decoded independently.
-The viewer uses `core:offset` as a small integer position on the Collection
-timeline. Areas before a Recording
-starts or after it ends are left blank. Interleaved `core:num_channels`, mixed
-sample rates, unsupported datatypes, SigMF archives, and resampling are rejected
-with a clear error.
-
-After opening a Collection, use **Collection channels** in the Controls dock to
-show or hide individual Recordings. **Stacked** gives each enabled channel its
-own row; **Overlay** places them on one shared plot and combines their
-spectrogram colors with equal weight. Enable **Colorize channels** to give each
-Recording a distinct intensity-preserving hue in either layout; the checkbox
-labels show the same color assignment. In Overlay mode, **Overlay colors**
-offers three interpretations:
-
-* **Dominant channel** colors each time/frequency pixel using its strongest
-  Recording. A saturated hue indicates a clear winner; similar channel
-  strengths fade toward gray or white.
-* **RGB mix** maps the first three Recordings to red, green, and blue. Pairwise
-  overlaps become yellow, magenta, or cyan, while three-way overlap is white.
-* **Blended hues** retains the original equal-weight additive overlay.
-
-Opening another Collection resets all channels to enabled and restores the
-stacked, standard-palette layout, with Dominant channel selected as the next
-overlay color mode.
-
-The time zoom slider automatically extends below the original 1:1 limit far
-enough to fit the entire Recording or Collection in the current spectrogram
-width. The lowest slider position is an exact integer **Fit** level; the other
-zoom steps remain powers of two. This avoids discarding more time detail than
-necessary just to reach the next power of two. At these max-hold levels every
-screen column retains the maximum power observed in each frequency bin over its
-represented FFT frames. Resizing the window recalculates the Fit level and the
-available zoom-out range. Both the zoom control and the plot show an amber
-max-hold indicator while this decimation is active. Dragging through max-hold
-levels previews the requested level in the control but defers the expensive
-spectrogram update until the slider is released, avoiding work for intermediate
-levels that would immediately be discarded. Native zoom levels from **1:1**
-upward continue to update while the slider is dragged.
-Every newly opened Recording or Collection resets the time zoom to **1:1
-native**.
-
-Hold the platform's primary shortcut modifier—**Command** on macOS or **Ctrl**
-on Windows/Linux—and drag across a spectrogram to draw a cyan time-selection
-window spanning the full height of all visible channel spectrograms. Releasing
-selects the closest supported time zoom and centers that interval. Frequency
-remains unchanged; successive modifier-drags can zoom further in time. Click
-without dragging while holding the same modifier to zoom out by one 2x step,
-anchored at the clicked time. The final step stops at the exact Fit level.
-Double-click a spectrogram to fit the entire Recording or Collection in the
-current view and jump to its beginning.
-
-Max-hold levels above 1:16 render on background workers. The plot remains
-interactive and displays partial tiles as they become available; the amber
-badge includes **POPULATING** until all requested visible tiles are complete.
-Visible tiles are populated from earliest to latest—left to right—while a newly
-panned viewport takes priority over queued off-screen work.
-
-The Controls dock reports the relative **Hover time**, calculated **Hover UTC**,
-and absolute **Hover frequency** for the spectrogram pixel under the pointer.
-Hover time also includes the exact timeline sample index and uses the center of
-the represented interval at max-hold zoom levels. Hover UTC uses the closest
-timestamped SigMF capture or annotation as an anchor and remains unavailable
-when the recording has no usable UTC timing metadata.
-
-Extension-metadata annotations use amber for calibration, red/gray for invalid data, blue
-for context/tune transitions, and magenta for packet gaps. Standard annotations
-continue to use a white outline. The **Display Annotations** checkbox toggles
-annotation markers in both the spectrogram and timeline overview; timeline
-magnitudes, viewport selection, navigation, and the detail table remain visible.
-When several spectrogram annotations occur close together, their labels are
-staggered into available vertical lanes and shifted to remain on screen. Labels
-are elided or suppressed when no lane remains, but their markers stay clickable
-and their complete details remain available in the annotation table.
-
-The dockable **Annotations** view combines a full-recording, per-channel event
-overview with a chronological detail table containing time, elapsed time since
-the previous table row in both time and samples, channel, event, label, duration
-in both time and samples, frequency, and comment.
-The detail table stays collapsed for recordings with no annotations and appears
-automatically when an annotated file or collection is opened; the magnitude
-overview remains available in either case. The Time, UTC Time, Δ Time, and
-Δ Samples columns are fitted to the values whenever a new session is opened;
-subsequent filtering preserves manual width adjustments.
-The **UTC Time** column shows `mc:datetime` when an annotation carries an
-explicit UTC timestamp, including PPS events; annotations without one remain
-blank. For context annotations from older conversions, inspectrum-mc also uses the
-`core:datetime` value on the matching SigMF capture. The relative **Time** column
-continues to show the sample-derived offset from the start of the recording or
-collection.
-Click an annotation table header to sort by that column; equal values are
-always ordered chronologically by time.
-Right-click a table header and choose **Delete column** to hide it. Right-click
-any remaining header, or the empty header area, and choose **Restore deleted
-columns** to show all columns again.
-Invalid-data and calibration intervals are shown in separate state
-tracks above the per-channel magnitude overview. Matching intervals from
-multiple collection channels are collapsed into one state bar. A derived
-`tune_transition` interval is not displayed because it only means that an
-invalid window contained a frequency change; the blue frequency-context marker
-shows when each channel reported the tune. In the spectrogram, long state
-intervals use compact labeled bars and start/end boundaries instead of
-full-height translucent fills, so overlapping states do not obscure the
-signal. Raw VITA state/event rows are labeled with transitions
-such as `Valid data disabled`, `Calibration started`, and `Valid data enabled`.
-When a derived invalid-data or calibration interval begins at the same sample,
-its redundant raw `Valid data disabled` or `Calibration started` marker is
-suppressed; unmatched state transitions remain visible.
-Drag any table-header boundary to resize that column. Click an annotation in
-the spectrogram, an overview marker, or a table row to select the matching table
-row and center that annotation's time, channel, and frequency in the spectrogram
-without changing the current zoom. A hidden collection
-channel is automatically enabled when one of its annotations is selected. The
-active marker is redrawn in bright red above the other markers in both the
-timeline and spectrogram, so its location remains obvious after the jump. Close
-or restore the dock from **View → Annotations**. The panel is locked to the main
-window to prevent accidental detachment while resizing. Context changes are shown as vertical
-one-device-pixel markers with no duration; their wider click target remains easy
-to select without allowing dense context changes to obscure the magnitude plot.
-Events that describe an interval remain filled bars.
-Click empty space in the overview to center the spectrogram on that exact point
-in the collection timeline.
-Right-click an annotation marker or any cell in its detail-table row and use
-**Show only matches** to keep just its event, label, channel, or exact frequency,
-or use **Add filter (hide matches)** to exclude that value. Filters on different columns
-combine, affect both the overview and table, and also affect **Next
-annotation**. Choosing a new show-only value replaces the previous inclusion
-for that same column. Use **Clear filters** above the overview to restore every
-annotation.
-**Next annotation** advances from the current selection when that annotation is
-in view, including at fit-to-file zoom where the viewport cannot move. Without
-an in-view selection, navigation starts after the visible range's center.
-
-Each channel row also includes a coarse magnitude envelope behind its event
-markers. It is computed in the background from windowed IQ power and auto-scaled
-per channel, so bursts and other high-energy regions stand out without delaying
-file opening. It is intended as a navigation aid rather than a calibrated power
-measurement.
-Drag the horizontal splitter between the overview and detail table to resize
-the timeline vertically. The channel rows and magnitude envelopes expand to
-use the available height; drag the dock's top edge to resize the whole panel.
-The outlined translucent box shows the portion of the timeline currently visible
-in the spectrogram and follows panning and zooming in real time.
-Press and drag across the overview to draw an amber time-selection box. Releasing
-the mouse selects the nearest supported native or max-hold time zoom, keeps the
-edge where the drag began fixed, and removes the amber preview. A click without
-dragging continues to jump to a single time or annotation. Drag either handle on
-the white viewport box to resize it: moving the right edge keeps the start fixed,
-while moving the left edge keeps the end fixed. Drag the interior of the white
-box to pan the current spectrogram view left or right in real time without
-changing its zoom.
-
-When SigMF capture metadata includes `core:frequency`, the **Tune frequency**
-field shows that value and new sessions default to absolute RF frequency labels.
-The **Absolute frequency** checkbox toggles the spectrogram frequency labels
-between absolute frequency and center-relative offsets. For captures without
-frequency metadata, enter a tune frequency in hertz to enable the
-absolute-frequency option. If the SigMF recording contains frequency changes,
-absolute labels use the center frequency in effect at the left edge of the
-current view. Adding another channel preserves the current axis choice.
-
-Use **Next annotation** in the annotation panel to jump to the first annotation
-after the center of the current spectrogram view. Navigation wraps to the first
-annotation after reaching the end.
-
-The file-open dialog also supports selecting multiple recordings at once. They
-are shown as channels using the same **Stacked** and **Overlay** controls as a
-SigMF Collection. SigMF `core:offset` values align recordings on the shared time
-axis, and metadata sample rates must agree. Files without metadata start at time
-zero and inherit the common rate from the other selected recordings or from the
-**Sample rate** field. Selecting both the `.sigmf-meta` and `.sigmf-data` member
-of one recording does not create a duplicate channel.
+ * [Opening several files and SigMF Collections](docs/inspectrum-mc-guide.md#opening-files)
+ * [Channels and layouts](docs/inspectrum-mc-guide.md#channels-and-layouts)
+ * [Time zoom and max-hold](docs/inspectrum-mc-guide.md#time-zoom-and-max-hold)
+ * [Readouts and frequency axis](docs/inspectrum-mc-guide.md#readouts-and-frequency-axis)
+ * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram) and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
+ * [Mouse and keyboard reference](docs/inspectrum-mc-guide.md#mouse-and-keyboard-reference)
+ * [Extension metadata](docs/inspectrum-mc-guide.md#extension-metadata) (`mc:` keys and `--sigmf-namespace`)
