@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -26,7 +27,13 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QGroupBox>
 #include <QLabel>
+#include <QStringList>
+#include <QVBoxLayout>
+
+#include <vector>
 
 class SpectrogramControls : public QDockWidget
 {
@@ -35,16 +42,34 @@ class SpectrogramControls : public QDockWidget
 public:
     SpectrogramControls(const QString & title, QWidget * parent);
     void setDefaults();
+    void setCollectionChannels(const QStringList &labels,
+                               bool preserveSettings = false);
+    void clearCollectionChannels();
+    void resetTimeZoom();
 
 signals:
-    void fftOrZoomChanged(int fftSize, int zoomLevel);
-    void openFile(QString fileName);
+    void fftOrZoomChanged(int fftSize, int zoomLevel, int timeDecimation);
+    void openFiles(QStringList fileNames);
+    void collectionChannelVisibilityChanged(int channel, bool visible);
+    void collectionOverlayChanged(bool overlay);
+    void collectionOverlayColorizedChanged(bool colorized);
+    void collectionOverlayColorModeChanged(int mode);
+    void absoluteFrequencyScaleChanged(bool absolute);
+    void fixedFrequencyViewChanged(bool fixed);
+    void frequencyOverrideChanged(double frequencyHz, bool enabled);
 
 public slots:
     void timeSelectionChanged(float time);
     void zoomIn();
     void zoomOut();
     void enableAnnotations(bool enabled);
+    void showCollectionChannel(int channel);
+    void setHoverPosition(quint64 sample, double timeSeconds,
+                          double frequencyHz, QString utcTime, bool valid);
+    void setTimeZoomExponent(int exponent);
+    void setMinimumTimeZoomExponent(int exponent, int fitDecimation);
+    void setFrequencyInformation(bool available, double centerFrequencyHz,
+                                 bool selectAbsoluteByDefault);
 
 private slots:
     void fftSizeChanged(int value);
@@ -53,18 +78,36 @@ private slots:
     void powerMaxChanged(int value);
     void fileOpenButtonClicked();
     void cursorsStateChanged(int state);
+    void tuneFrequencyChanged(const QString &text);
 
 private:
     QWidget *widget;
     QFormLayout *layout;
+    QGroupBox *collectionGroupBox;
+    QComboBox *collectionLayoutComboBox;
+    QCheckBox *collectionColorizeCheckBox;
+    QComboBox *collectionOverlayColorModeComboBox;
+    QVBoxLayout *collectionLayout;
+    std::vector<QCheckBox *> collectionChannelCheckBoxes;
+    void updateCollectionChannelColors();
+    void updateCollectionColorControls();
     void clearCursorLabels();
     void fftOrZoomChanged(void);
+    void applyZoomExponent(int exponent);
+    void updateZoomLevelLabel(int exponent, bool preview = false);
+    int decimationForZoomExponent(int exponent) const;
+    int fitZoomExponent = 0;
+    int fitTimeDecimation = 1;
 
 public:
     QPushButton *fileOpenButton;
     QLineEdit *sampleRate;
     QSlider *fftSizeSlider;
     QSlider *zoomLevelSlider;
+    QLabel *zoomLevelLabel;
+    QLabel *hoverTimeLabel;
+    QLabel *hoverUtcTimeLabel;
+    QLabel *hoverFrequencyLabel;
     QSlider *powerMaxSlider;
     QSlider *powerMinSlider;
     QCheckBox *cursorsCheckBox;
@@ -74,6 +117,9 @@ public:
     QLabel *symbolRateLabel;
     QLabel *symbolPeriodLabel;
     QCheckBox *scalesCheckBox;
+    QCheckBox *absoluteFrequencyCheckBox;
+    QCheckBox *fixedFrequencyViewCheckBox;
+    QLineEdit *tuneFrequency;
     QCheckBox *annosCheckBox;
     QCheckBox *commentsCheckBox;
 };

@@ -1,4 +1,5 @@
 set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake/Modules)
 
@@ -29,6 +30,8 @@ set(CMAKE_CXX_STANDARD 14)
 
 list(APPEND inspectrum_sources 
     abstractsamplesource.cpp
+    alignedsamplesource.cpp
+    annotationtimeline.cpp
     amplitudedemod.cpp
     cursor.cpp
     cursors.cpp
@@ -43,14 +46,29 @@ list(APPEND inspectrum_sources
     plotview.cpp
     samplebuffer.cpp
     samplesource.cpp
+    sigmfcollection.cpp
     spectrogramcontrols.cpp
     spectrogramplot.cpp
     threshold.cpp
+    timelinemagnitude.cpp
     traceplot.cpp
     tuner.cpp
     tunertransform.cpp
     util.cpp
+    ${PROJECT_SOURCE_DIR}/resources/inspectrum.qrc
 )
+
+if (APPLE)
+    option(BUILD_MACOS_BUNDLE "Build inspectrum-mc as a macOS application bundle" ON)
+    if (BUILD_MACOS_BUNDLE)
+        set(inspectrum_macos_icon ${PROJECT_SOURCE_DIR}/resources/inspectrum-mc.icns)
+        set_source_files_properties(${inspectrum_macos_icon} PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources"
+        )
+        list(APPEND inspectrum_sources ${inspectrum_macos_icon})
+        list(APPEND EXE_ARGS MACOSX_BUNDLE)
+    endif()
+endif()
 
 find_package(Qt6 COMPONENTS Core Concurrent Widgets)
 if (NOT Qt6_FOUND)
@@ -65,6 +83,24 @@ include_directories(
 )
 
 add_executable(inspectrum ${EXE_ARGS} ${inspectrum_sources})
+set_target_properties(inspectrum PROPERTIES
+    OUTPUT_NAME inspectrum-mc
+    MACOSX_BUNDLE_BUNDLE_NAME "inspectrum-mc"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "com.roythompson.inspectrum-mc"
+    MACOSX_BUNDLE_ICON_FILE "inspectrum-mc.icns"
+)
+
+if (APPLE AND BUILD_MACOS_BUNDLE)
+    # Keep a directly runnable command-line executable alongside the app
+    # bundle. Both artifacts use the same linked binary, so local CLI and GUI
+    # launches cannot drift apart.
+    add_custom_command(TARGET inspectrum POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:inspectrum>"
+            "${CMAKE_CURRENT_BINARY_DIR}/inspectrum-mc"
+        COMMENT "Creating standalone inspectrum-mc executable"
+    )
+endif()
 
 if (Qt6_FOUND)
     target_link_libraries(inspectrum
@@ -82,7 +118,63 @@ endif()
 
 set(INSTALL_DEFAULT_BINDIR "bin" CACHE STRING "Appended to CMAKE_INSTALL_PREFIX")
 
-install(TARGETS inspectrum RUNTIME DESTINATION ${INSTALL_DEFAULT_BINDIR})
+install(TARGETS inspectrum
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION ${INSTALL_DEFAULT_BINDIR}
+)
+
+add_executable(sigmfcollection_test
+    sigmfcollection_test.cpp
+    sigmfcollection.cpp
+    alignedsamplesource.cpp
+    inputsource.cpp
+    abstractsamplesource.cpp
+    samplesource.cpp
+    timelinemagnitude.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(sigmfcollection_test Qt6::Core)
+else()
+    target_link_libraries(sigmfcollection_test Qt5::Core)
+endif()
+add_test(NAME sigmfcollection_test COMMAND sigmfcollection_test)
+
+add_executable(annotationtimeline_test
+    annotationtimeline_test.cpp
+    annotationtimeline.cpp
+    util.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(annotationtimeline_test Qt6::Core Qt6::Widgets)
+else()
+    target_link_libraries(annotationtimeline_test Qt5::Core Qt5::Widgets)
+endif()
+add_test(NAME annotationtimeline_test COMMAND annotationtimeline_test)
+set_tests_properties(annotationtimeline_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(spectrogramcontrols_test
+    spectrogramcontrols_test.cpp
+    spectrogramcontrols.cpp
+    util.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(spectrogramcontrols_test Qt6::Core Qt6::Widgets)
+else()
+    target_link_libraries(spectrogramcontrols_test Qt5::Core Qt5::Widgets)
+endif()
+add_test(NAME spectrogramcontrols_test COMMAND spectrogramcontrols_test)
+set_tests_properties(spectrogramcontrols_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(cursors_test cursors_test.cpp cursors.cpp cursor.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(cursors_test Qt6::Core Qt6::Widgets)
+else()
+    target_link_libraries(cursors_test Qt5::Core Qt5::Widgets)
+endif()
+add_test(NAME cursors_test COMMAND cursors_test)
+set_tests_properties(cursors_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Create uninstall target
 configure_file(

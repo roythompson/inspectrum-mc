@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2016, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -20,6 +21,7 @@
 #include <QApplication>
 #include <QDebug>
 #include "cursors.h"
+#include "qtmaccompat.h"
 
 Cursors::Cursors(QObject * parent) : QObject::QObject(parent)
 {
@@ -55,7 +57,7 @@ bool Cursors::mouseEvent(QEvent::Type type, QMouseEvent *event)
     if (pointWithinDragRegion(event->pos()) ) {
         if (!cursorOverride) {
                 cursorOverride = true;
-                QApplication::setOverrideCursor(QCursor(Qt::SizeAllCursor));
+                QApplication::setOverrideCursor(QCursor(QtMacCompat::selectionMoveCursorShape()));
         }
     // Restore pointer otherwise
     } else {

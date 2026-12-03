@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -24,7 +25,7 @@
 class FFT
 {
 public:
-    FFT(int size);
+    FFT(int size, unsigned flags = FFTW_MEASURE);
     ~FFT();
     void process(void *dest, void *source);
     int getSize() {

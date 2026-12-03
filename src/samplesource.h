@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -20,6 +21,7 @@
 #pragma once
 
 #include <complex>
+#include <limits>
 #include <memory>
 #include "abstractsamplesource.h"
 
@@ -34,18 +36,30 @@ public:
     range_t<double> frequencyRange;
     QString label;
     QString comment;
+    QString event;
+    double centerFrequency;
+    QString utcTime;
+    size_t packetSample;
+    QString packetUtcTime;
 
     Annotation(range_t<size_t> sampleRange, range_t<double>frequencyRange, QString label,
-               QString comment)
+               QString comment, QString event = QString(), double centerFrequency = 0.0,
+               QString utcTime = QString(),
+               size_t packetSample = std::numeric_limits<size_t>::max(),
+               QString packetUtcTime = QString())
       : sampleRange(sampleRange), frequencyRange(frequencyRange), label(label),
-        comment(comment) {}
+        comment(comment), event(event), centerFrequency(centerFrequency),
+        utcTime(utcTime),
+        packetSample(packetSample == std::numeric_limits<size_t>::max()
+                         ? sampleRange.minimum : packetSample),
+        packetUtcTime(packetUtcTime) {}
 };
 
 template<typename T>
 class SampleSource : public AbstractSampleSource
 {
 protected:
-    double frequency;
+    double frequency = 0.0;
 
 public:
     virtual ~SampleSource() {};
@@ -58,5 +72,19 @@ public:
     std::vector<Annotation> annotationList;
     std::type_index sampleType() override;
     virtual bool realSignal() { return false; };
+    virtual bool hasFrequencyInformation() const { return false; }
+    virtual bool centerFrequencyRange(double &minimumHz, double &maximumHz) const {
+        (void)minimumHz;
+        (void)maximumHz;
+        return false;
+    }
+    virtual QString utcTimeAt(size_t sample) const {
+        (void)sample;
+        return QString();
+    }
     double getFrequency();
+    virtual double centerFrequencyAt(size_t sample) {
+        (void)sample;
+        return frequency;
+    }
 };

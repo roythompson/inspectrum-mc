@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -20,7 +21,12 @@
 #pragma once
 
 #include <QCache>
+#include <QColor>
+#include <QImage>
+#include <QRect>
+#include <QSet>
 #include <QString>
+#include <QTimer>
 #include <QWidget>
 #include "fft.h"
 #include "inputsource.h"
@@ -34,26 +40,30 @@
 #include <vector>
 
 class AnnotationLocation;
+struct AsyncSpectrogramState;
 
 
 class TileCacheKey
 {
 
 public:
-    TileCacheKey(int fftSize, int zoomLevel, size_t sample) {
+    TileCacheKey(int fftSize, int zoomLevel, int timeDecimation, size_t sample) {
         this->fftSize = fftSize;
         this->zoomLevel = zoomLevel;
+        this->timeDecimation = timeDecimation;
         this->sample = sample;
     }
 
     bool operator==(const TileCacheKey &k2) const {
         return (this->fftSize == k2.fftSize) &&
                (this->zoomLevel == k2.zoomLevel) &&
+               (this->timeDecimation == k2.timeDecimation) &&
                (this->sample == k2.sample);
     }
 
     int fftSize;
     int zoomLevel;
+    int timeDecimation;
     size_t sample;
 };
 
@@ -63,26 +73,47 @@ class SpectrogramPlot : public Plot
 
 public:
     SpectrogramPlot(std::shared_ptr<SampleSource<std::complex<float>>> src);
+    ~SpectrogramPlot() override;
     void invalidateEvent() override;
     std::shared_ptr<AbstractSampleSource> output() override;
     void paintFront(QPainter &painter, QRect &rect, range_t<size_t> sampleRange) override;
     void paintMid(QPainter &painter, QRect &rect, range_t<size_t> sampleRange) override;
     bool mouseEvent(QEvent::Type type, QMouseEvent *event) override;
-    void leaveEvent();
+    void leaveEvent() override;
     std::shared_ptr<SampleSource<std::complex<float>>> input() { return inputSource; };
+    QString utcTimeAt(size_t sample) const { return inputSource->utcTimeAt(sample); }
     void setSampleRate(double sampleRate);
     bool tunerEnabled();
     void enableScales(bool enabled);
+    void enableAbsoluteFrequencyScale(bool enabled);
+    void setFixedFrequencyView(bool enabled, double minimumHz,
+                               double maximumHz);
+    void setFrequencyOverride(double frequencyHz, bool enabled);
     void enableAnnotations(bool enabled);
+    void setAnnotationVisibilityFilter(bool enabled,
+                                       const QSet<int> &visibleIndices);
     bool isAnnotationsEnabled();
+    void clearSelectedAnnotation();
+    void setSelectedAnnotation(size_t sample, double frequencyOffsetHz);
     QString *mouseAnnotationComment(const QMouseEvent *event);
+    void setChannelLabel(const QString &label) { channelLabel = label; }
+    void setChannelLabelRow(int row) { channelLabelRow = row; }
+    void setColorTint(const QColor &color);
+    QColor colorTintValue() const { return colorTint; }
+    double frequencyAtPixel(int y, size_t sample, bool absolute) const;
+    bool isPopulatingAsyncTiles() const { return !pendingPixmapTiles.isEmpty(); }
 
 public slots:
     void setFFTSize(int size);
     void setPowerMax(int power);
     void setPowerMin(int power);
     void setZoomLevel(int zoom);
+    void setTimeDecimation(int decimation);
     void tunerMoved();
+
+signals:
+    void annotationActivated(int annotationIndex, quint64 sample,
+                             double frequencyOffsetHz);
 
 private:
     const int linesPerGraduation = 50;
@@ -95,26 +126,53 @@ private:
     QCache<TileCacheKey, QPixmap> pixmapCache;
     QCache<TileCacheKey, std::array<float, tileSize>> fftCache;
     uint colormap[256];
+    QColor colorTint;
+    QPixmap pendingPixmap;
+    QSet<TileCacheKey> pendingPixmapTiles;
+    QTimer asyncTileTimer;
+    std::shared_ptr<AsyncSpectrogramState> asyncState;
 
     int fftSize;
     int zoomLevel;
+    int timeDecimation = 1;
     float powerMax;
     float powerMin;
     double sampleRate;
     bool frequencyScaleEnabled;
+    bool absoluteFrequencyScaleEnabled = false;
+    bool fixedFrequencyViewEnabled = false;
+    double fixedFrequencyMinimumHz = 0.0;
+    double fixedFrequencyMaximumHz = 0.0;
+    bool frequencyOverrideEnabled = false;
+    double frequencyOverrideHz = 0.0;
     bool sigmfAnnotationsEnabled;
+    bool annotationVisibilityFilterEnabled = false;
+    QSet<int> visibleAnnotationIndices;
+    bool selectedAnnotationEnabled = false;
+    size_t selectedAnnotationSample = 0;
+    double selectedAnnotationFrequencyOffsetHz = 0.0;
+    QString channelLabel;
+    int channelLabelRow = 0;
 
     Tuner tuner;
     std::shared_ptr<TunerTransform> tunerTransform;
 
     QPixmap* getPixmapTile(size_t tile);
+    void scheduleAsyncPixmapTiles(const std::vector<size_t> &tiles);
+    void consumeAsyncPixmapTiles();
+    void invalidateAsyncTiles();
     float* getFFTTile(size_t tile);
+    float* getFFTTile(size_t tile, int decimation);
     void getLine(float *dest, size_t sample);
-    int getStride();
+    size_t getStride();
+    int getFFTStride();
     float getTunerPhaseInc();
     std::vector<float> getTunerTaps();
     int linesPerTile();
-    void paintFrequencyScale(QPainter &painter, QRect &rect);
+    void updateColormap();
+    void paintFrequencyScale(QPainter &painter, QRect &rect,
+                             range_t<size_t> sampleRange);
+    double centerFrequencyAt(size_t sample) const;
     void paintAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
 };
 
@@ -122,18 +180,19 @@ class AnnotationLocation
 {
 public:
     Annotation annotation;
+    int annotationIndex;
 
-    AnnotationLocation(Annotation annotation, int x, int y, int width, int height)
-        : annotation(annotation), x(x), y(y), width(width), height(height) {}
+    AnnotationLocation(Annotation annotation, int annotationIndex,
+                       QRect markerBounds, QRect labelBounds)
+        : annotation(annotation), annotationIndex(annotationIndex),
+          markerBounds(markerBounds), labelBounds(labelBounds) {}
 
     bool isInside(int pos_x, int pos_y) {
-        return (x <= pos_x) && (pos_x <= x + width)
-            && (y <= pos_y) && (pos_y <= y + height);
+        const QPoint position(pos_x, pos_y);
+        return markerBounds.contains(position) || labelBounds.contains(position);
     }
 
 private:
-    int x;
-    int y;
-    int width;
-    int height;
+    QRect markerBounds;
+    QRect labelBounds;
 };

@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -19,19 +20,26 @@
 
 #include "fft.h"
 #include "string.h"
+#include <mutex>
 
-FFT::FFT(int size)
+static std::mutex fftwPlannerMutex;
+
+FFT::FFT(int size, unsigned flags)
 {
     fftSize = size;
 
     fftwIn = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * fftSize);
     fftwOut = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * fftSize);
-    fftwPlan = fftwf_plan_dft_1d(fftSize, fftwIn, fftwOut, FFTW_FORWARD, FFTW_MEASURE);
+    std::lock_guard<std::mutex> lock(fftwPlannerMutex);
+    fftwPlan = fftwf_plan_dft_1d(fftSize, fftwIn, fftwOut, FFTW_FORWARD, flags);
 }
 
 FFT::~FFT()
 {
-    if (fftwPlan) fftwf_destroy_plan(fftwPlan);
+    if (fftwPlan) {
+        std::lock_guard<std::mutex> lock(fftwPlannerMutex);
+        fftwf_destroy_plan(fftwPlan);
+    }
     if (fftwIn) fftwf_free(fftwIn);
     if (fftwOut) fftwf_free(fftwOut);
 }

@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -21,8 +22,15 @@
 
 #include <QMainWindow>
 #include <QScrollArea>
+#include <QStringList>
+#include "annotationtimeline.h"
 #include "spectrogramcontrols.h"
 #include "plotview.h"
+#include "sigmfcollection.h"
+
+class QMenu;
+class QCloseEvent;
+class QShowEvent;
 
 class MainWindow : public QMainWindow, Subscriber
 {
@@ -30,17 +38,39 @@ class MainWindow : public QMainWindow, Subscriber
 
 public:
     MainWindow();
-    void changeSampleRate(double rate);
 
 public slots:
     void openFile(QString fileName);
+    void openFiles(QStringList fileNames);
+    void addFiles(QStringList fileNames);
     void setSampleRate(QString rate);
     void setSampleRate(double rate);
     void setFormat(QString fmt);
     void invalidateEvent() override;
 
+protected:
+    void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
 private:
     SpectrogramControls *dock;
+    AnnotationTimeline *annotationTimeline;
     PlotView *plots;
-    InputSource *input;
+    std::shared_ptr<InputSource> input;
+    std::vector<std::shared_ptr<InputSource>> looseInputs;
+    QStringList looseInputLabels;
+    std::unique_ptr<SigMFCollection> collection;
+    std::string formatOverride;
+    QMenu *recentFilesMenu = nullptr;
+    QStringList recentFiles;
+    int preferredAnnotationDockHeight = 210;
+    bool initialWindowSizeApplied = false;
+
+    void setupFileMenu();
+    void showAddFilesDialog();
+    void updateRecentFilesMenu();
+    void addRecentFile(const QString &fileName);
+    void updateAnnotationTimeline(const std::vector<PlotChannel> &channels,
+                                  double rate, size_t totalSamples);
+    void applyInitialDockSizes();
 };

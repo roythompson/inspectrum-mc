@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015-2016, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -21,39 +22,75 @@
 
 #include <QGraphicsView>
 #include <QPaintEvent>
+#include <QSet>
 
+#include "collectionchannelcolor.h"
 #include "cursors.h"
+#include "collectionchannellayout.h"
 #include "inputsource.h"
 #include "plot.h"
 #include "samplesource.h"
 #include "spectrogramplot.h"
 #include "traceplot.h"
 
+struct PlotChannel
+{
+    std::shared_ptr<SampleSource<std::complex<float>>> source;
+    QString label;
+};
+
 class PlotView : public QGraphicsView, Subscriber
 {
     Q_OBJECT
 
 public:
-    PlotView(InputSource *input);
+    PlotView(std::shared_ptr<SampleSource<std::complex<float>>> input);
+    void setChannels(const std::vector<PlotChannel> &channels,
+                     bool preserveLayout = false);
     void setSampleRate(double rate);
+    void setAnnotationVisibilityFilter(
+        bool enabled, const std::vector<QSet<int>> &visibleIndices);
 
 signals:
     void timeSelectionChanged(float time);
     void zoomIn();
     void zoomOut();
+    void hoverPositionChanged(quint64 sample, double timeSeconds,
+                              double frequencyHz, QString utcTime, bool valid);
+    void visibleTimeRangeChanged(quint64 sampleStart, quint64 sampleEnd);
+    void timeZoomExponentRequested(int exponent);
+    void minimumTimeZoomExponentChanged(int exponent, int fitDecimation);
+    void frequencyInformationChanged(bool available, double centerFrequencyHz,
+                                     bool selectAbsoluteByDefault);
+    void annotationActivated(quint64 sample, int channel,
+                             double frequencyOffsetHz, int annotationIndex);
+    void addFileRequested();
 
 public slots:
     void cursorsMoved();
     void enableCursors(bool enabled);
     void enableScales(bool enabled);
+    void enableAbsoluteFrequencyScale(bool enabled);
+    void enableFixedFrequencyView(bool enabled);
+    void setFrequencyOverride(double frequencyHz, bool enabled);
     void enableAnnotations(bool enabled);
     void enableAnnotationCommentsTooltips(bool enabled);
     void invalidateEvent() override;
     void repaint();
     void setCursorSegments(int segments);
-    void setFFTAndZoom(int fftSize, int zoomLevel);
+    void setFFTAndZoom(int fftSize, int zoomLevel, int timeDecimation);
     void setPowerMin(int power);
     void setPowerMax(int power);
+    void setCollectionChannelVisible(int channel, bool visible);
+    void setCollectionChannelsOverlaid(bool overlay);
+    void setCollectionOverlayColorized(bool colorized);
+    void setCollectionOverlayColorMode(int mode);
+    void clearSelectedAnnotation();
+    void centerOnAnnotation(quint64 sample, int channel,
+                            double frequencyOffsetHz);
+    void centerOnTime(quint64 sample);
+    void zoomToTimeRange(quint64 sampleStart, quint64 sampleEnd, int anchor);
+    void moveTimeRangeTo(quint64 sampleStart, quint64 sampleEnd);
 
 protected:
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -66,9 +103,16 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    struct PositionedPlot {
+        Plot *plot;
+        int y;
+        bool primary;
+    };
+
     Cursors cursors;
-    SampleSource<std::complex<float>> *mainSampleSource = nullptr;
-    SpectrogramPlot *spectrogramPlot = nullptr;
+    CollectionChannelLayout channelLayout;
+    std::shared_ptr<SampleSource<std::complex<float>>> mainSampleSource;
+    std::vector<SpectrogramPlot *> spectrogramPlots;
     std::vector<std::unique_ptr<Plot>> plots;
     range_t<size_t> viewRange;
     range_t<size_t> selectedSamples;
@@ -77,13 +121,29 @@ private:
 
     int fftSize = 1024;
     int zoomLevel = 1;
-    int powerMin;
-    int powerMax;
-    bool cursorsEnabled;
+    int timeDecimation = 1;
+    int powerMin = -100;
+    int powerMax = 0;
+    bool cursorsEnabled = false;
     double sampleRate = 0.0;
-    bool timeScaleEnabled;
+    bool timeScaleEnabled = true;
+    bool absoluteFrequencyScaleEnabled = false;
+    bool fixedFrequencyViewEnabled = false;
+    bool frequencyOverrideEnabled = false;
+    double frequencyOverrideHz = 0.0;
+    bool annotationsEnabled = true;
+    bool annotationVisibilityFilterEnabled = false;
+    std::vector<QSet<int>> visibleAnnotationIndices;
     int scrollZoomStepsAccumulated = 0;
-    bool annotationCommentsEnabled;
+    bool annotationCommentsEnabled = true;
+    bool collectionOverlayColorized = false;
+    CollectionOverlayColorMode collectionOverlayColorMode =
+        CollectionOverlayColorMode::DominantChannel;
+    bool zoomWindowActive = false;
+    QPoint zoomWindowStart;
+    QPoint zoomWindowCurrent;
+    int zoomWindowPlotTop = 0;
+    int zoomWindowPlotHeight = 0;
 
     void addPlot(Plot *plot);
     void emitTimeSelection();
@@ -96,6 +156,26 @@ private:
     void updateView(bool reCenter = false, bool expanding = false);
     void paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
     void updateAnnotationTooltip(QMouseEvent *event);
+    void updateHoverPosition(QMouseEvent *event);
+    bool isPrimaryPlot(const Plot *plot) const;
+    std::vector<PositionedPlot> positionedPlots() const;
+    Plot *plotAt(int viewportY) const;
+    void updateChannelLabelRows();
+    void updateChannelColorTints();
+    void updateFixedFrequencyView();
+    void paintDominantOverlay(QPainter &painter,
+                              const std::vector<PositionedPlot> &positioned);
+    void paintZoomWindow(QPainter &painter);
+    bool beginZoomWindow(QMouseEvent *event);
+    void updateZoomWindow(QMouseEvent *event);
+    void finishZoomWindow(QMouseEvent *event);
+    bool isOverPrimarySpectrogram(int viewportY) const;
+    int wholeFileTimeDecimation() const;
+    int minimumTimeZoomExponent() const;
+    void updateTimeZoomRange();
+    void fitWholeFile();
+    int timeRulerHeight() const;
+    int plotViewportY(int contentY) const;
 
     int sampleToColumn(size_t sample);
     size_t columnToSample(int col);

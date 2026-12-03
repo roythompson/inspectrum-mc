@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015-2016, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -18,6 +19,7 @@
  */
 
 #include "plotview.h"
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <QtGlobal>
@@ -35,28 +37,118 @@
 #include <QSpinBox>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include "collectionchannelcolor.h"
 #include "plots.h"
+#include "spectrogramdecimation.h"
 
-PlotView::PlotView(InputSource *input) : cursors(this), viewRange({0, 0})
+PlotView::PlotView(std::shared_ptr<SampleSource<std::complex<float>>> input)
+    : cursors(this), viewRange({0, 0})
 {
-    mainSampleSource = input;
     setDragMode(QGraphicsView::ScrollHandDrag);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setMouseTracking(true);
+    // QGraphicsView receives pointer events through its viewport.  Enabling
+    // tracking only on the outer scroll-area widget is not sufficient on all
+    // Qt/platform combinations (notably macOS after dock relayouts).
+    viewport()->setMouseTracking(true);
     enableCursors(false);
     connect(&cursors, &Cursors::cursorsMoved, this, &PlotView::cursorsMoved);
 
-    spectrogramPlot = new SpectrogramPlot(std::shared_ptr<SampleSource<std::complex<float>>>(mainSampleSource));
-    auto tunerOutput = std::dynamic_pointer_cast<SampleSource<std::complex<float>>>(spectrogramPlot->output());
-
     enableScales(true);
-
     enableAnnotations(true);
     enableAnnotationCommentsTooltips(true);
+    setChannels({PlotChannel{std::move(input), QString()}});
+}
 
-    addPlot(spectrogramPlot);
+void PlotView::setChannels(const std::vector<PlotChannel> &channels,
+                           bool preserveLayout)
+{
+    const auto previousMode = channelLayout.mode();
+    std::vector<bool> previousVisibility(channelLayout.channelCount());
+    for (std::size_t channel = 0; channel < previousVisibility.size(); ++channel)
+        previousVisibility[channel] = channelLayout.isVisible(channel);
+    const bool previousColorized = collectionOverlayColorized;
+    const auto previousColorMode = collectionOverlayColorMode;
+    zoomWindowActive = false;
+    viewport()->unsetCursor();
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    if (mainSampleSource)
+        mainSampleSource->unsubscribe(this);
+    plots.clear();
+    spectrogramPlots.clear();
+    mainSampleSource.reset();
+    channelLayout.reset(0);
+    collectionOverlayColorized = preserveLayout ? previousColorized : false;
+    collectionOverlayColorMode = preserveLayout
+        ? previousColorMode : CollectionOverlayColorMode::DominantChannel;
+    if (channels.empty()) {
+        emit frequencyInformationChanged(false, 0.0, !preserveLayout);
+        updateTimeZoomRange();
+        viewport()->update();
+        return;
+    }
 
+    for (const auto &channel : channels) {
+        if (!channel.source)
+            continue;
+        if (!mainSampleSource)
+            mainSampleSource = channel.source;
+        auto spectrogram = new SpectrogramPlot(channel.source);
+        const int channelIndex = static_cast<int>(spectrogramPlots.size());
+        connect(spectrogram, &SpectrogramPlot::annotationActivated,
+                this, [this, channelIndex](int annotationIndex, quint64 sample,
+                                           double frequencyOffsetHz) {
+                    emit annotationActivated(sample, channelIndex,
+                                             frequencyOffsetHz, annotationIndex);
+                });
+        spectrogram->setChannelLabel(channel.label);
+        spectrogram->setFFTSize(fftSize);
+        spectrogram->setZoomLevel(zoomLevel);
+        spectrogram->setTimeDecimation(timeDecimation);
+        spectrogram->setPowerMin(powerMin);
+        spectrogram->setPowerMax(powerMax);
+        spectrogram->setSampleRate(sampleRate > 0 ? sampleRate : channel.source->rate());
+        spectrogram->enableScales(timeScaleEnabled);
+        spectrogram->enableAbsoluteFrequencyScale(absoluteFrequencyScaleEnabled);
+        spectrogram->enableAnnotations(annotationsEnabled);
+        spectrogram->setAnnotationVisibilityFilter(
+            annotationVisibilityFilterEnabled,
+            channelIndex < static_cast<int>(visibleAnnotationIndices.size())
+                ? visibleAnnotationIndices[static_cast<std::size_t>(channelIndex)]
+                : QSet<int>());
+        spectrogramPlots.push_back(spectrogram);
+        addPlot(spectrogram);
+    }
+    channelLayout.reset(spectrogramPlots.size());
+    if (preserveLayout) {
+        channelLayout.setMode(previousMode);
+        for (std::size_t channel = 0;
+             channel < previousVisibility.size()
+                 && channel < spectrogramPlots.size(); ++channel) {
+            channelLayout.setVisible(channel, previousVisibility[channel]);
+        }
+    }
+    updateChannelLabelRows();
+    updateChannelColorTints();
+    updateFixedFrequencyView();
+    if (!mainSampleSource) {
+        emit frequencyInformationChanged(false, 0.0, !preserveLayout);
+        updateTimeZoomRange();
+        viewport()->update();
+        return;
+    }
+    const bool hasFrequency = std::all_of(
+        channels.begin(), channels.end(), [](const PlotChannel &channel) {
+            return channel.source && channel.source->hasFrequencyInformation();
+        });
+    emit frequencyInformationChanged(
+        hasFrequency,
+        hasFrequency ? mainSampleSource->centerFrequencyAt(0) : 0.0,
+        !preserveLayout);
     mainSampleSource->subscribe(this);
+    invalidateEvent();
+    updateView();
+    updateTimeZoomRange();
 }
 
 void PlotView::addPlot(Plot *plot)
@@ -84,12 +176,30 @@ void PlotView::updateAnnotationTooltip(QMouseEvent *event)
     // If there are any mouse buttons pressed, we assume
     // that the plot is being dragged and hide the tooltip.
     bool isDrag = event->buttons() != Qt::NoButton;
-    if (!annotationCommentsEnabled
-        || !spectrogramPlot->isAnnotationsEnabled()
-        || isDrag)  {
+    if (!annotationCommentsEnabled || isDrag)  {
         QToolTip::hideText();
     } else {
-        QString* comment = spectrogramPlot->mouseAnnotationComment(event);
+        QString *comment = nullptr;
+        if (event->pos().y() < timeRulerHeight()) {
+            QToolTip::hideText();
+            return;
+        }
+        const auto positioned = positionedPlots();
+        for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+            const int plotY = plotViewportY(placement->y);
+            if (event->pos().y() >= plotY &&
+                event->pos().y() < plotY + placement->plot->height()) {
+                auto spectrogram = dynamic_cast<SpectrogramPlot *>(placement->plot);
+                if (spectrogram && spectrogram->isAnnotationsEnabled()) {
+                    QMouseEvent localEvent(
+                        event->type(), QPoint(event->pos().x(), event->pos().y() - plotY),
+                        event->button(), event->buttons(), event->modifiers());
+                    comment = spectrogram->mouseAnnotationComment(&localEvent);
+                }
+                if (comment != nullptr)
+                    break;
+            }
+        }
         if (comment != nullptr) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
             QToolTip::showText(event->globalPosition().toPoint(), *comment);
@@ -102,24 +212,370 @@ void PlotView::updateAnnotationTooltip(QMouseEvent *event)
     }
 }
 
+void PlotView::updateHoverPosition(QMouseEvent *event)
+{
+    if (!mainSampleSource || mainSampleSource->count() == 0 || !(sampleRate > 0.0)
+        || event->pos().x() < 0 || event->pos().x() >= viewport()->width()
+        || event->pos().y() < timeRulerHeight()) {
+        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+        return;
+    }
+
+    const auto positioned = positionedPlots();
+    for (const auto &placement : positioned) {
+        if (!placement.primary)
+            continue;
+        const int plotY = plotViewportY(placement.y);
+        if (event->pos().y() < plotY
+            || event->pos().y() >= plotY + placement.plot->height())
+            continue;
+
+        const size_t lastSample = mainSampleSource->count() - 1;
+        const size_t firstSample = std::min(viewRange.minimum, lastSample);
+        const size_t requestedOffset = static_cast<size_t>(event->pos().x())
+            * samplesPerColumn() + samplesPerColumn() / 2;
+        const size_t sample = firstSample
+            + std::min(requestedOffset, lastSample - firstSample);
+        const auto *spectrogram = static_cast<const SpectrogramPlot *>(placement.plot);
+        const double frequency = spectrogram->frequencyAtPixel(
+            event->pos().y() - plotY, sample,
+            absoluteFrequencyScaleEnabled);
+        emit hoverPositionChanged(
+            static_cast<quint64>(sample), sample / sampleRate, frequency,
+            spectrogram->utcTimeAt(sample), true);
+        return;
+    }
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+}
+
+bool PlotView::isPrimaryPlot(const Plot *plot) const
+{
+    return std::any_of(spectrogramPlots.begin(), spectrogramPlots.end(),
+        [plot](const SpectrogramPlot *spectrogram) { return spectrogram == plot; });
+}
+
+std::vector<PlotView::PositionedPlot> PlotView::positionedPlots() const
+{
+    std::vector<PositionedPlot> positioned;
+    int y = 0;
+
+    if (channelLayout.mode() == CollectionChannelLayout::Mode::Overlay) {
+        int overlaidHeight = 0;
+        for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
+            if (!channelLayout.isVisible(index))
+                continue;
+            positioned.push_back({spectrogramPlots[index], 0, true});
+            overlaidHeight = std::max(overlaidHeight, spectrogramPlots[index]->height());
+        }
+        y = overlaidHeight;
+    } else {
+        for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
+            if (!channelLayout.isVisible(index))
+                continue;
+            positioned.push_back({spectrogramPlots[index], y, true});
+            y += spectrogramPlots[index]->height();
+        }
+    }
+
+    for (const auto &plot : plots) {
+        if (isPrimaryPlot(plot.get()))
+            continue;
+        positioned.push_back({plot.get(), y, false});
+        y += plot->height();
+    }
+    return positioned;
+}
+
+Plot *PlotView::plotAt(int viewportY) const
+{
+    if (viewportY < timeRulerHeight())
+        return nullptr;
+    const int contentY = viewportY - timeRulerHeight()
+        + verticalScrollBar()->value();
+    const auto positioned = positionedPlots();
+    for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+        if (contentY >= placement->y &&
+            contentY < placement->y + placement->plot->height())
+            return placement->plot;
+    }
+    return nullptr;
+}
+
+int PlotView::timeRulerHeight() const
+{
+    return timeScaleEnabled ? 36 : 0;
+}
+
+int PlotView::plotViewportY(int contentY) const
+{
+    return timeRulerHeight() + contentY - verticalScrollBar()->value();
+}
+
+void PlotView::updateChannelLabelRows()
+{
+    int visibleRow = 0;
+    for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
+        const bool visible = channelLayout.isVisible(index);
+        spectrogramPlots[index]->setChannelLabelRow(
+            channelLayout.mode() == CollectionChannelLayout::Mode::Overlay && visible
+                ? visibleRow++ : 0);
+    }
+}
+
+void PlotView::updateChannelColorTints()
+{
+    const bool colorized = collectionOverlayColorized;
+    const bool rgbMix = channelLayout.mode() == CollectionChannelLayout::Mode::Overlay
+        && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
+    for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
+        const char *color = rgbMix ? collectionRgbChannelColorName(index)
+                                   : collectionChannelColorName(index);
+        spectrogramPlots[index]->setColorTint(
+            colorized ? QColor(color) : QColor());
+    }
+}
+
+bool PlotView::beginZoomWindow(QMouseEvent *event)
+{
+    // Qt maps ControlModifier to the platform's primary shortcut modifier:
+    // Command on macOS and Ctrl on Windows/Linux.
+    if (event->button() != Qt::LeftButton
+        || !(event->modifiers() & Qt::ControlModifier))
+        return false;
+
+    const auto positioned = positionedPlots();
+    bool hitPrimarySpectrogram = false;
+    bool havePrimarySpectrogram = false;
+    int spectrogramTop = 0;
+    int spectrogramBottom = 0;
+    for (const auto &placement : positioned) {
+        if (!placement.primary)
+            continue;
+        const int plotTop = plotViewportY(placement.y);
+        const int plotBottom = plotTop + placement.plot->height() - 1;
+        hitPrimarySpectrogram = hitPrimarySpectrogram
+            || (event->pos().y() >= plotTop && event->pos().y() <= plotBottom);
+        if (!havePrimarySpectrogram) {
+            spectrogramTop = plotTop;
+            spectrogramBottom = plotBottom;
+            havePrimarySpectrogram = true;
+        } else {
+            spectrogramTop = std::min(spectrogramTop, plotTop);
+            spectrogramBottom = std::max(spectrogramBottom, plotBottom);
+        }
+    }
+    if (!hitPrimarySpectrogram || !havePrimarySpectrogram)
+        return false;
+
+    zoomWindowPlotTop = spectrogramTop;
+    zoomWindowPlotHeight = spectrogramBottom - spectrogramTop + 1;
+    zoomWindowStart = QPoint(
+        clamp(event->pos().x(), 0, std::max(0, viewport()->width() - 1)),
+        spectrogramTop);
+    zoomWindowCurrent = QPoint(zoomWindowStart.x(), spectrogramBottom);
+    zoomWindowActive = true;
+    viewport()->setCursor(Qt::SizeHorCursor);
+    viewport()->update();
+    return true;
+}
+
+void PlotView::updateZoomWindow(QMouseEvent *event)
+{
+    if (!zoomWindowActive)
+        return;
+    zoomWindowCurrent = QPoint(
+        clamp(event->pos().x(), 0, std::max(0, viewport()->width() - 1)),
+        zoomWindowPlotTop + zoomWindowPlotHeight - 1);
+    viewport()->update();
+}
+
+void PlotView::finishZoomWindow(QMouseEvent *event)
+{
+    if (!zoomWindowActive)
+        return;
+    updateZoomWindow(event);
+    const QPoint start = zoomWindowStart;
+    const QPoint end = zoomWindowCurrent;
+    zoomWindowActive = false;
+    viewport()->unsetCursor();
+
+    if (std::abs(end.x() - start.x()) < 4) {
+        zoomPos = clamp(start.x(), 0, std::max(0, viewport()->width() - 1));
+        zoomSample = columnToSample(
+            horizontalScrollBar()->value() + zoomPos);
+        emit zoomOut();
+        viewport()->update();
+        return;
+    }
+
+    const int left = std::min(start.x(), end.x());
+    const int right = std::max(start.x(), end.x());
+    const quint64 sampleStart = static_cast<quint64>(columnToSample(
+        horizontalScrollBar()->value() + left));
+    const quint64 sampleEnd = static_cast<quint64>(columnToSample(
+        horizontalScrollBar()->value() + right + 1));
+
+    zoomToTimeRange(sampleStart, sampleEnd, 0);
+}
+
+void PlotView::paintZoomWindow(QPainter &painter)
+{
+    if (!zoomWindowActive)
+        return;
+    const QRect selection(zoomWindowStart, zoomWindowCurrent);
+    const QRect normalized = selection.normalized();
+    painter.save();
+    painter.setClipRect(viewport()->rect());
+    painter.fillRect(normalized, QColor(40, 150, 255, 50));
+    painter.setPen(QPen(QColor(80, 185, 255), 2, Qt::SolidLine));
+    painter.drawRect(normalized);
+    painter.restore();
+}
+
+bool PlotView::isOverPrimarySpectrogram(int viewportY) const
+{
+    Plot *plot = plotAt(viewportY);
+    return plot != nullptr && isPrimaryPlot(plot);
+}
+
+int PlotView::minimumTimeZoomExponent() const
+{
+    if (!mainSampleSource)
+        return 0;
+    return SpectrogramDecimation::minimumZoomExponentForFit(
+        fftSize, std::max(1, viewport()->width()), mainSampleSource->count());
+}
+
+int PlotView::wholeFileTimeDecimation() const
+{
+    if (!mainSampleSource)
+        return 1;
+    return SpectrogramDecimation::fitTimeDecimation(
+        fftSize, std::max(1, viewport()->width()), mainSampleSource->count());
+}
+
+void PlotView::updateTimeZoomRange()
+{
+    emit minimumTimeZoomExponentChanged(
+        minimumTimeZoomExponent(), wholeFileTimeDecimation());
+}
+
+void PlotView::fitWholeFile()
+{
+    clearSelectedAnnotation();
+    if (!mainSampleSource || mainSampleSource->count() == 0)
+        return;
+    const int exponent = minimumTimeZoomExponent();
+    emit minimumTimeZoomExponentChanged(exponent, wholeFileTimeDecimation());
+    emit timeZoomExponentRequested(exponent);
+    horizontalScrollBar()->setValue(0);
+    updateView();
+}
+
+void PlotView::paintDominantOverlay(
+    QPainter &painter, const std::vector<PositionedPlot> &positioned)
+{
+    std::vector<const PositionedPlot *> channels;
+    for (const auto &placement : positioned) {
+        if (placement.primary)
+            channels.push_back(&placement);
+    }
+    if (channels.empty())
+        return;
+
+    const auto *first = channels.front();
+    const QRect plotRect(0, plotViewportY(first->y),
+                         viewport()->width(), first->plot->height());
+    const QRect plotViewport(0, timeRulerHeight(), viewport()->width(),
+                             std::max(0, viewport()->height() - timeRulerHeight()));
+    const QRect visibleRect = plotRect.intersected(plotViewport);
+    if (visibleRect.isEmpty())
+        return;
+
+    std::vector<QImage> layers;
+    std::vector<QRgb> colors;
+    layers.reserve(channels.size());
+    colors.reserve(channels.size());
+    for (const auto *placement : channels) {
+        QImage layer(visibleRect.size(), QImage::Format_RGB32);
+        layer.fill(Qt::black);
+        QPainter layerPainter(&layer);
+        layerPainter.translate(-visibleRect.topLeft());
+        QRect channelRect(0, plotViewportY(placement->y),
+                          viewport()->width(), placement->plot->height());
+        placement->plot->paintMid(layerPainter, channelRect, viewRange);
+        layerPainter.end();
+        layers.push_back(std::move(layer));
+
+        const auto *spectrogram = static_cast<const SpectrogramPlot *>(placement->plot);
+        colors.push_back(spectrogram->colorTintValue().rgb());
+    }
+
+    QImage composite(visibleRect.size(), QImage::Format_RGB32);
+    std::vector<const QRgb *> inputs(layers.size());
+    for (int y = 0; y < composite.height(); ++y) {
+        auto output = reinterpret_cast<QRgb *>(composite.scanLine(y));
+        for (std::size_t channel = 0; channel < layers.size(); ++channel) {
+            inputs[channel] = reinterpret_cast<const QRgb *>(
+                layers[channel].constScanLine(y));
+        }
+
+        for (int x = 0; x < composite.width(); ++x) {
+            int strongest = 0;
+            int secondStrongest = 0;
+            std::size_t strongestChannel = 0;
+            for (std::size_t channel = 0; channel < inputs.size(); ++channel) {
+                const QRgb pixel = inputs[channel][x];
+                const int strength = std::max({qRed(pixel), qGreen(pixel), qBlue(pixel)});
+                if (strength > strongest) {
+                    secondStrongest = strongest;
+                    strongest = strength;
+                    strongestChannel = channel;
+                } else if (strength > secondStrongest) {
+                    secondStrongest = strength;
+                }
+            }
+
+            if (strongest == 0) {
+                output[x] = qRgb(0, 0, 0);
+                continue;
+            }
+
+            // A clear winner receives its full channel hue. Similar strengths
+            // reduce saturation toward gray/white to make a tie obvious.
+            const int advantage = strongest - secondStrongest;
+            const QRgb base = colors[strongestChannel];
+            const auto component = [secondStrongest, advantage](int baseComponent) {
+                return secondStrongest + advantage * baseComponent / 255;
+            };
+            output[x] = qRgb(component(qRed(base)),
+                             component(qGreen(base)),
+                             component(qBlue(base)));
+        }
+    }
+    painter.drawImage(visibleRect.topLeft(), composite);
+}
+
 void PlotView::contextMenuEvent(QContextMenuEvent * event)
 {
     QMenu menu;
 
     // Get selected plot
-    Plot *selectedPlot = nullptr;
-    auto it = plots.begin();
-    int y = -verticalScrollBar()->value();
-    for (; it != plots.end(); it++) {
-        auto&& plot = *it;
-        if (range_t<int>{y, y + plot->height()}.contains(event->pos().y())) {
-            selectedPlot = plot.get();
-            break;
-        }
-        y += plot->height();
-    }
+    Plot *selectedPlot = plotAt(event->pos().y());
     if (selectedPlot == nullptr)
         return;
+    auto it = std::find_if(plots.begin(), plots.end(),
+        [selectedPlot](const std::unique_ptr<Plot> &plot) {
+            return plot.get() == selectedPlot;
+        });
+
+    if (dynamic_cast<SpectrogramPlot *>(selectedPlot)
+        && isPrimaryPlot(selectedPlot)) {
+        QAction *addFile = menu.addAction(tr("Add file…"));
+        connect(addFile, &QAction::triggered,
+                this, &PlotView::addFileRequested);
+        menu.addSeparator();
+    }
 
     // Add actions to add derived plots
     // that are compatible with selectedPlot's output
@@ -168,8 +624,10 @@ void PlotView::contextMenuEvent(QContextMenuEvent * event)
     connect(
         save, &QAction::triggered,
         this, [=]() {
-            if (selectedPlot == spectrogramPlot) {
-                exportSamples(spectrogramPlot->tunerEnabled() ? spectrogramPlot->output() : spectrogramPlot->input());
+            auto selectedSpectrogram = dynamic_cast<SpectrogramPlot *>(selectedPlot);
+            if (selectedSpectrogram && isPrimaryPlot(selectedSpectrogram)) {
+                exportSamples(selectedSpectrogram->tunerEnabled()
+                    ? selectedSpectrogram->output() : selectedSpectrogram->input());
             } else {
                 exportSamples(src);
             }
@@ -185,8 +643,8 @@ void PlotView::contextMenuEvent(QContextMenuEvent * event)
             plots.erase(it);
         }
     );
-    // Don't allow remove the first plot (the spectrogram)
-    rem->setEnabled(it != plots.begin());
+    // Collection channel spectrograms are authoritative and cannot be removed.
+    rem->setEnabled(!isPrimaryPlot(selectedPlot));
     menu.addAction(rem);
 
     updateViewRange(false);
@@ -208,7 +666,7 @@ void PlotView::cursorsMoved()
 void PlotView::emitTimeSelection()
 {
     size_t sampleCount = selectedSamples.length();
-    float selectionTime = sampleCount / (float)mainSampleSource->rate();
+    float selectionTime = sampleRate > 0 ? sampleCount / (float)sampleRate : 0;
     emit timeSelectionChanged(selectionTime);
 }
 
@@ -224,12 +682,31 @@ void PlotView::enableCursors(bool enabled)
 }
 
 bool PlotView::viewportEvent(QEvent *event) {
+    // Calculate the hover readout before any plot, cursor, or zoom handler can
+    // consume the move.  Previously those early returns prevented both time
+    // and frequency from updating even though the pointer was over a valid
+    // spectrogram.
+    if (event->type() == QEvent::MouseMove)
+        updateHoverPosition(static_cast<QMouseEvent *>(event));
+
+    if (event->type() == QEvent::MouseButtonDblClick) {
+        auto mouseEvent = static_cast<QMouseEvent *>(event);
+        if (mouseEvent->button() == Qt::LeftButton
+            && isOverPrimarySpectrogram(mouseEvent->pos().y())) {
+            fitWholeFile();
+            return true;
+        }
+    }
+
     // Handle wheel events for zooming (before the parent's handler to stop normal scrolling)
     if (event->type() == QEvent::Wheel) {
         QWheelEvent *wheelEvent = (QWheelEvent*)event;
         if (QApplication::keyboardModifiers() & Qt::ControlModifier) {
-            bool canZoomIn = zoomLevel < fftSize;
-            bool canZoomOut = zoomLevel > 1;
+            bool canZoomIn = timeDecimation > 1 || zoomLevel < fftSize;
+            bool canZoomOut = zoomLevel > 1
+                || (mainSampleSource
+                    && columnToSample(std::max(1, viewport()->width()))
+                        < mainSampleSource->count());
             int delta = wheelEvent->angleDelta().y();
             if ((delta > 0 && canZoomIn) || (delta < 0 && canZoomOut)) {
                 scrollZoomStepsAccumulated += delta;
@@ -261,26 +738,41 @@ bool PlotView::viewportEvent(QEvent *event) {
 
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
 
-        int plotY = -verticalScrollBar()->value();
-        for (auto&& plot : plots) {
-            auto mouse_event = QMouseEvent(
-                event->type(),
+        if (event->type() == QEvent::MouseButtonPress
+            && beginZoomWindow(mouseEvent))
+            return true;
+        if (zoomWindowActive && event->type() == QEvent::MouseMove) {
+            updateZoomWindow(mouseEvent);
+            return true;
+        }
+        if (zoomWindowActive && event->type() == QEvent::MouseButtonRelease
+            && mouseEvent->button() == Qt::LeftButton) {
+            finishZoomWindow(mouseEvent);
+            return true;
+        }
+
+        if (mouseEvent->pos().y() >= timeRulerHeight()) {
+            const auto positioned = positionedPlots();
+            for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+                const int plotY = plotViewportY(placement->y);
+                auto mouse_event = QMouseEvent(
+                    event->type(),
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-                QPoint(mouseEvent->position().x(), mouseEvent->position().y() - plotY),
+                    QPoint(mouseEvent->position().x(), mouseEvent->position().y() - plotY),
 #else
-                QPoint(mouseEvent->pos().x(), mouseEvent->pos().y() - plotY),
+                    QPoint(mouseEvent->pos().x(), mouseEvent->pos().y() - plotY),
 #endif
-                mouseEvent->button(),
-                mouseEvent->buttons(),
-                QApplication::keyboardModifiers()
-            );
-            bool result = plot->mouseEvent(
-                event->type(),
-                &mouse_event
-            );
-            if (result)
-                return true;
-            plotY += plot->height();
+                    mouseEvent->button(),
+                    mouseEvent->buttons(),
+                    QApplication::keyboardModifiers()
+                );
+                bool result = placement->plot->mouseEvent(
+                    event->type(),
+                    &mouse_event
+                );
+                if (result)
+                    return true;
+            }
         }
 
         if (cursorsEnabled)
@@ -289,6 +781,7 @@ bool PlotView::viewportEvent(QEvent *event) {
     }
 
     if (event->type() == QEvent::Leave) {
+        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
         for (auto&& plot : plots) {
             plot->leaveEvent();
         }
@@ -429,8 +922,11 @@ void PlotView::exportSamples(std::shared_ptr<AbstractSampleSource> src)
 
 void PlotView::invalidateEvent()
 {
+    if (!mainSampleSource)
+        return;
     horizontalScrollBar()->setMinimum(0);
     horizontalScrollBar()->setMaximum(sampleToColumn(mainSampleSource->count()));
+    updateTimeZoomRange();
 }
 
 void PlotView::repaint()
@@ -451,40 +947,45 @@ void PlotView::setCursorSegments(int segments)
     emitTimeSelection();
 }
 
-void PlotView::setFFTAndZoom(int size, int zoom)
+void PlotView::setFFTAndZoom(int size, int zoom, int decimation)
 {
     auto oldSamplesPerColumn = samplesPerColumn();
 
     // Set new FFT size
     fftSize = size;
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->setFFTSize(size);
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->setFFTSize(size);
 
     // Set new zoom level
     zoomLevel = zoom;
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->setZoomLevel(zoom);
+    timeDecimation = std::max(1, decimation);
+    for (auto spectrogram : spectrogramPlots)
+    {
+        spectrogram->setZoomLevel(zoomLevel);
+        spectrogram->setTimeDecimation(timeDecimation);
+    }
 
     // Update horizontal (time) scrollbar
     horizontalScrollBar()->setSingleStep(10);
     horizontalScrollBar()->setPageStep(100);
 
     updateView(true, samplesPerColumn() < oldSamplesPerColumn);
+    updateTimeZoomRange();
 }
 
 void PlotView::setPowerMin(int power)
 {
     powerMin = power;
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->setPowerMin(power);
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->setPowerMin(power);
     updateView();
 }
 
 void PlotView::setPowerMax(int power)
 {
     powerMax = power;
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->setPowerMax(power);
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->setPowerMax(power);
     updateView();
 }
 
@@ -497,19 +998,47 @@ void PlotView::paintEvent(QPaintEvent *event)
     painter.fillRect(rect, Qt::black);
 
 
-#define PLOT_LAYER(paintFunc)                                                   \
-    {                                                                           \
-        int y = -verticalScrollBar()->value();                                  \
-        for (auto&& plot : plots) {                                             \
-            QRect rect = QRect(0, y, width(), plot->height());                  \
-            plot->paintFunc(painter, rect, viewRange);                          \
-            y += plot->height();                                                \
-        }                                                                       \
+    const auto positioned = positionedPlots();
+    painter.save();
+    painter.setClipRect(QRect(0, timeRulerHeight(), width(),
+                              std::max(0, height() - timeRulerHeight())));
+    for (const auto &placement : positioned) {
+        QRect plotRect(0, plotViewportY(placement.y),
+                       width(), placement.plot->height());
+        placement.plot->paintBack(painter, plotRect, viewRange);
     }
 
-    PLOT_LAYER(paintBack);
-    PLOT_LAYER(paintMid);
-    PLOT_LAYER(paintFront);
+    const bool overlay = channelLayout.mode() == CollectionChannelLayout::Mode::Overlay;
+    const auto visibleChannels = channelLayout.visibleCount();
+    const bool dominantOverlay = overlay && collectionOverlayColorized
+        && collectionOverlayColorMode == CollectionOverlayColorMode::DominantChannel;
+    if (dominantOverlay)
+        paintDominantOverlay(painter, positioned);
+    for (const auto &placement : positioned) {
+        if (dominantOverlay && placement.primary)
+            continue;
+        QRect plotRect(0, plotViewportY(placement.y),
+                       width(), placement.plot->height());
+        if (overlay && placement.primary && visibleChannels > 0) {
+            painter.save();
+            const bool rgbMix = collectionOverlayColorized
+                && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
+            painter.setCompositionMode(rgbMix ? QPainter::CompositionMode_Screen
+                                              : QPainter::CompositionMode_Plus);
+            painter.setOpacity(rgbMix ? 1.0 : 1.0 / visibleChannels);
+            placement.plot->paintMid(painter, plotRect, viewRange);
+            painter.restore();
+        } else {
+            placement.plot->paintMid(painter, plotRect, viewRange);
+        }
+    }
+
+    for (const auto &placement : positioned) {
+        QRect plotRect(0, plotViewportY(placement.y),
+                       width(), placement.plot->height());
+        placement.plot->paintFront(painter, plotRect, viewRange);
+    }
+    painter.restore();
     if (cursorsEnabled)
         cursors.paintFront(painter, rect, viewRange);
 
@@ -517,8 +1046,30 @@ void PlotView::paintEvent(QPaintEvent *event)
         paintTimeScale(painter, rect, viewRange);
     }
 
+    if (timeDecimation > 1) {
+        painter.save();
+        const bool populating = std::any_of(
+            spectrogramPlots.begin(), spectrogramPlots.end(),
+            [](const SpectrogramPlot *plot) { return plot->isPopulatingAsyncTiles(); });
+        const QString label = QString("TIME 1:%1  MAX HOLD%2")
+            .arg(timeDecimation)
+            .arg(populating ? "  ·  POPULATING" : "");
+        QFont font = painter.font();
+        font.setBold(true);
+        painter.setFont(font);
+        QFontMetrics metrics(font);
+        QRect badge(0, 5, metrics.horizontalAdvance(label) + 16, metrics.height() + 10);
+        badge.moveRight(viewport()->width() - 5);
+        painter.fillRect(badge, QColor(0, 0, 0, 210));
+        painter.setPen(QColor(255, 176, 0));
+        painter.drawRect(badge);
+        painter.drawText(badge.adjusted(8, 5, -8, -5),
+                         Qt::AlignCenter, label);
+        painter.restore();
+    }
 
-#undef PLOT_LAYER
+    paintZoomWindow(painter);
+
 }
 
 void PlotView::paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
@@ -577,20 +1128,153 @@ void PlotView::paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sa
 int PlotView::plotsHeight()
 {
     int height = 0;
-    for (auto&& plot : plots) {
-        height += plot->height();
-    }
+    for (const auto &placement : positionedPlots())
+        height = std::max(height, placement.y + placement.plot->height());
     return height;
+}
+
+void PlotView::setCollectionChannelVisible(int channel, bool visible)
+{
+    if (channel < 0 || !channelLayout.setVisible(channel, visible))
+        return;
+    updateChannelLabelRows();
+    updateView();
+}
+
+void PlotView::setCollectionChannelsOverlaid(bool overlay)
+{
+    channelLayout.setMode(overlay ? CollectionChannelLayout::Mode::Overlay
+                                  : CollectionChannelLayout::Mode::Stacked);
+    updateChannelLabelRows();
+    updateChannelColorTints();
+    updateView();
+}
+
+void PlotView::setCollectionOverlayColorized(bool colorized)
+{
+    collectionOverlayColorized = colorized;
+    updateChannelColorTints();
+    updateView();
+}
+
+void PlotView::setCollectionOverlayColorMode(int mode)
+{
+    if (mode < static_cast<int>(CollectionOverlayColorMode::DominantChannel)
+        || mode > static_cast<int>(CollectionOverlayColorMode::BlendedHues))
+        return;
+    collectionOverlayColorMode = static_cast<CollectionOverlayColorMode>(mode);
+    updateChannelColorTints();
+    updateView();
+}
+
+void PlotView::centerOnAnnotation(quint64 sample, int channel,
+                                  double frequencyOffsetHz)
+{
+    clearSelectedAnnotation();
+    if (!mainSampleSource || mainSampleSource->count() == 0)
+        return;
+
+    const quint64 boundedSample = std::min<quint64>(
+        sample, static_cast<quint64>(mainSampleSource->count() - 1));
+    const size_t targetSample = static_cast<size_t>(boundedSample);
+    if (channel >= 0 && channel < static_cast<int>(spectrogramPlots.size()))
+        spectrogramPlots[channel]->setSelectedAnnotation(
+            targetSample, frequencyOffsetHz);
+    horizontalScrollBar()->setValue(
+        sampleToColumn(targetSample) - viewport()->width() / 2);
+
+    if (channel >= 0 && channel < static_cast<int>(spectrogramPlots.size())
+        && channelLayout.isVisible(channel)) {
+        const auto positioned = positionedPlots();
+        const auto targetPlot = spectrogramPlots[channel];
+        const auto placement = std::find_if(
+            positioned.begin(), positioned.end(),
+            [targetPlot](const PositionedPlot &item) {
+                return item.plot == targetPlot;
+            });
+        if (placement != positioned.end()) {
+            const int plotHeight = placement->plot->height();
+            const double relativeY = sampleRate > 0.0
+                ? 0.5 - frequencyOffsetHz / sampleRate : 0.5;
+            const int frequencyY = clamp(
+                static_cast<int>(relativeY * plotHeight), 0,
+                std::max(0, plotHeight - 1));
+            const int availableHeight = std::max(
+                0, viewport()->height() - timeRulerHeight());
+            verticalScrollBar()->setValue(
+                placement->y + frequencyY - availableHeight / 2);
+        }
+    }
+    updateView();
+}
+
+void PlotView::clearSelectedAnnotation()
+{
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->clearSelectedAnnotation();
+}
+
+void PlotView::centerOnTime(quint64 sample)
+{
+    clearSelectedAnnotation();
+    if (!mainSampleSource || mainSampleSource->count() == 0)
+        return;
+
+    const quint64 boundedSample = std::min<quint64>(
+        sample, static_cast<quint64>(mainSampleSource->count() - 1));
+    horizontalScrollBar()->setValue(
+        sampleToColumn(static_cast<size_t>(boundedSample)) - viewport()->width() / 2);
+    updateView();
+}
+
+void PlotView::zoomToTimeRange(quint64 sampleStart, quint64 sampleEnd, int anchor)
+{
+    clearSelectedAnnotation();
+    if (!mainSampleSource || mainSampleSource->count() == 0)
+        return;
+    const quint64 start = std::min(sampleStart, sampleEnd);
+    const quint64 end = std::max(sampleStart, sampleEnd);
+    const quint64 span = std::max<quint64>(1, end - start);
+    const int exponent = SpectrogramDecimation::closestZoomExponent(
+        fftSize, std::max(1, viewport()->width()), static_cast<size_t>(span));
+    emit timeZoomExponentRequested(exponent);
+
+    const quint64 lastSample = static_cast<quint64>(mainSampleSource->count() - 1);
+    if (anchor == 1) {
+        // The right edge was dragged, so retain the original left edge.
+        horizontalScrollBar()->setValue(
+            sampleToColumn(static_cast<size_t>(std::min(start, lastSample))));
+        updateView();
+    } else if (anchor == 2) {
+        // The left edge was dragged, so retain the original right edge.
+        horizontalScrollBar()->setValue(
+            sampleToColumn(static_cast<size_t>(std::min(end, lastSample))) - width());
+        updateView();
+    } else {
+        centerOnTime(start + span / 2);
+    }
+}
+
+void PlotView::moveTimeRangeTo(quint64 sampleStart, quint64)
+{
+    clearSelectedAnnotation();
+    if (!mainSampleSource || mainSampleSource->count() == 0)
+        return;
+    const quint64 lastSample = static_cast<quint64>(mainSampleSource->count() - 1);
+    horizontalScrollBar()->setValue(
+        sampleToColumn(static_cast<size_t>(std::min(sampleStart, lastSample))));
+    updateView();
 }
 
 void PlotView::resizeEvent(QResizeEvent * event)
 {
     updateView();
+    updateTimeZoomRange();
 }
 
 size_t PlotView::samplesPerColumn()
 {
-    return fftSize / zoomLevel;
+    return static_cast<size_t>(fftSize / zoomLevel) * timeDecimation;
 }
 
 void PlotView::scrollContentsBy(int dx, int dy)
@@ -605,6 +1289,8 @@ void PlotView::showEvent(QShowEvent *event)
 
 void PlotView::updateViewRange(bool reCenter)
 {
+    if (!mainSampleSource)
+        return;
     // Update current view
     auto start = columnToSample(horizontalScrollBar()->value());
     viewRange = {start, std::min(start + columnToSample(width()), mainSampleSource->count())};
@@ -621,11 +1307,18 @@ void PlotView::updateViewRange(bool reCenter)
 
 void PlotView::updateView(bool reCenter, bool expanding)
 {
+    if (!mainSampleSource) {
+        viewport()->update();
+        return;
+    }
     if (!expanding) {
         updateViewRange(reCenter);
     }
     horizontalScrollBar()->setMaximum(std::max(0, sampleToColumn(mainSampleSource->count()) - width()));
-    verticalScrollBar()->setMaximum(std::max(0, plotsHeight() - viewport()->height()));
+    const int availablePlotHeight = std::max(
+        0, viewport()->height() - timeRulerHeight());
+    verticalScrollBar()->setMaximum(
+        std::max(0, plotsHeight() - availablePlotHeight));
     if (expanding) {
         updateViewRange(reCenter);
     }
@@ -639,14 +1332,19 @@ void PlotView::updateView(bool reCenter, bool expanding)
 
     // Re-paint
     viewport()->update();
+    emit visibleTimeRangeChanged(
+        static_cast<quint64>(viewRange.minimum),
+        static_cast<quint64>(viewRange.maximum));
 }
 
 void PlotView::setSampleRate(double rate)
 {
     sampleRate = rate;
 
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->setSampleRate(rate);
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->setSampleRate(rate);
+
+    updateFixedFrequencyView();
 
     emitTimeSelection();
 }
@@ -655,17 +1353,98 @@ void PlotView::enableScales(bool enabled)
 {
     timeScaleEnabled = enabled;
 
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->enableScales(enabled);
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->enableScales(enabled);
 
+    updateView();
+}
+
+void PlotView::enableAbsoluteFrequencyScale(bool enabled)
+{
+    absoluteFrequencyScaleEnabled = enabled;
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->enableAbsoluteFrequencyScale(enabled);
+    viewport()->update();
+}
+
+void PlotView::enableFixedFrequencyView(bool enabled)
+{
+    fixedFrequencyViewEnabled = enabled;
+    updateFixedFrequencyView();
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    viewport()->update();
+}
+
+void PlotView::updateFixedFrequencyView()
+{
+    bool haveExtent = false;
+    double minimumHz = 0.0;
+    double maximumHz = 0.0;
+
+    for (auto spectrogram : spectrogramPlots) {
+        const auto source = spectrogram->input();
+        double centerMinimum = 0.0;
+        double centerMaximum = 0.0;
+        const bool haveCenters = frequencyOverrideEnabled
+            ? (centerMinimum = centerMaximum = frequencyOverrideHz, true)
+            : source->centerFrequencyRange(centerMinimum, centerMaximum);
+        if (!haveCenters)
+            continue;
+
+        const double rate = sampleRate > 0.0 ? sampleRate : source->rate();
+        if (!(rate > 0.0))
+            continue;
+        const double lower = source->realSignal()
+            ? centerMinimum : centerMinimum - rate / 2.0;
+        const double upper = centerMaximum + rate / 2.0;
+        if (!haveExtent) {
+            minimumHz = lower;
+            maximumHz = upper;
+            haveExtent = true;
+        } else {
+            minimumHz = std::min(minimumHz, lower);
+            maximumHz = std::max(maximumHz, upper);
+        }
+    }
+
+    for (auto spectrogram : spectrogramPlots) {
+        spectrogram->setFixedFrequencyView(
+            fixedFrequencyViewEnabled && haveExtent,
+            minimumHz, maximumHz);
+    }
+}
+
+void PlotView::setFrequencyOverride(double frequencyHz, bool enabled)
+{
+    frequencyOverrideHz = frequencyHz;
+    frequencyOverrideEnabled = enabled;
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->setFrequencyOverride(frequencyHz, enabled);
+    updateFixedFrequencyView();
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
     viewport()->update();
 }
 
 void PlotView::enableAnnotations(bool enabled)
 {
-    if (spectrogramPlot != nullptr)
-        spectrogramPlot->enableAnnotations(enabled);
+    annotationsEnabled = enabled;
+    for (auto spectrogram : spectrogramPlots)
+        spectrogram->enableAnnotations(enabled);
 
+    viewport()->update();
+}
+
+void PlotView::setAnnotationVisibilityFilter(
+    bool enabled, const std::vector<QSet<int>> &visibleIndices)
+{
+    annotationVisibilityFilterEnabled = enabled;
+    this->visibleAnnotationIndices = visibleIndices;
+    for (std::size_t channel = 0; channel < spectrogramPlots.size(); ++channel) {
+        spectrogramPlots[channel]->setAnnotationVisibilityFilter(
+            enabled,
+            channel < visibleIndices.size()
+                ? visibleIndices[channel] : QSet<int>());
+    }
     viewport()->update();
 }
 

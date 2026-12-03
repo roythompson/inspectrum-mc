@@ -1,6 +1,7 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
  *  Copyright (C) 2015, Jared Boone <jared@sharebrained.com>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -21,7 +22,9 @@
 #pragma once
 
 #include <complex>
+#include <vector>
 #include <QFile>
+#include <QString>
 #include "samplesource.h"
 
 class SampleAdapter {
@@ -34,15 +37,33 @@ public:
 class InputSource : public SampleSource<std::complex<float>>
 {
 private:
+    struct CaptureFrequency {
+        quint64 sample;
+        double frequency;
+        QString utcTime;
+    };
+
+    struct UtcTimeAnchor {
+        size_t sample;
+        qint64 unixSeconds;
+        qint64 fractionalPicoseconds;
+    };
+
     QFile *inputFile = nullptr;
     size_t sampleCount = 0;
     double sampleRate = 0.0;
     uchar *mmapData = nullptr;
     std::unique_ptr<SampleAdapter> sampleAdapter;
     std::string _fmt;
+    QString _datatype;
     bool _realSignal = false;
+    quint64 _collectionOffset = 0;
+    std::vector<CaptureFrequency> captureFrequencies;
+    std::vector<UtcTimeAnchor> utcTimeAnchors;
+    std::vector<Annotation> collectionAnnotations;
 
     QJsonObject readMetaData(const QString &filename);
+    bool sampleAtUtcTime(const QString &utcTime, qint64 &sample) const;
 
 public:
     InputSource();
@@ -55,7 +76,19 @@ public:
     };
     void setSampleRate(double rate);
     void setFormat(std::string fmt);
+    QString datatype() const { return _datatype; }
+    quint64 collectionOffset() const { return _collectionOffset; }
+    const std::vector<Annotation> &annotationsBeforeRecording() const {
+        return collectionAnnotations;
+    }
     double rate();
+    double centerFrequencyAt(size_t sample) override;
+    QString utcTimeAt(size_t sample) const override;
+    bool hasFrequencyInformation() const override {
+        return !captureFrequencies.empty();
+    }
+    bool centerFrequencyRange(double &minimumHz,
+                              double &maximumHz) const override;
     bool realSignal() {
         return _realSignal;
     };

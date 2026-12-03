@@ -1,5 +1,6 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -19,21 +20,28 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QIcon>
+#include "qtmaccompat.h"
 
 #include "mainwindow.h"
+#include "sigmfextension.h"
 
 int main(int argc, char *argv[])
 {
     QApplication a(argc, argv);
-    a.setApplicationName("inspectrum");
-    a.setOrganizationName("inspectrum");
+    a.setApplicationName("inspectrum-mc");
+    a.setOrganizationName("inspectrum-mc");
+    const bool useRuntimeIcon = !QtMacCompat::needsCocoaImageWorkaround();
+    if (useRuntimeIcon)
+        a.setWindowIcon(QIcon(QStringLiteral(":/icons/inspectrum-mc.png")));
 
     MainWindow mainWin;
 
     QCommandLineParser parser;
     parser.setApplicationDescription("spectrum viewer");
     parser.addHelpOption();
-    parser.addPositionalArgument("file", QCoreApplication::translate("main", "File to view."));
+    parser.addPositionalArgument("file", QCoreApplication::translate(
+        "main", "One or more files to view together."), "[file...]");
 
     // Add options
     QCommandLineOption rateOption(QStringList() << "r" << "rate",
@@ -41,12 +49,19 @@ int main(int argc, char *argv[])
                                   QCoreApplication::translate("main", "Hz"));
     parser.addOption(rateOption);
     QCommandLineOption formatOption(QStringList() << "f" << "format",
-                                  QCoreApplication::translate("main", "Set file format, options: cfile/cf32/fc32, cf64/fc64, cs32/sc32/c32, cs16/sc16/c16, cs8/sc8/c8, cu8/uc8, f32, f64, s16, s8, u8, sigmf-meta/sigmf-data."),
+                                  QCoreApplication::translate("main", "Set file format, options: cfile/cf32/fc32, cf64/fc64, cs32/sc32/c32, cs16/sc16/c16, cs8/sc8/c8, cu8/uc8, f32, f64, s16, s8, u8, sigmf-meta/sigmf-data. Collections are auto-detected."),
                                   QCoreApplication::translate("main", "fmt"));
     parser.addOption(formatOption);
+    QCommandLineOption namespaceOption("sigmf-namespace",
+        QCoreApplication::translate("main", "SigMF extension namespace to read (default: mc)."),
+        QCoreApplication::translate("main", "name"));
+    parser.addOption(namespaceOption);
 
     // Process the actual command line
     parser.process(a);
+
+    if (parser.isSet(namespaceOption))
+        SigMFExtension::prefix() = parser.value(namespaceOption);
  
     // Check for file format override   
     if(parser.isSet(formatOption)){
@@ -54,8 +69,8 @@ int main(int argc, char *argv[])
     }
 
     const QStringList args = parser.positionalArguments();
-    if (args.size()>=1)
-        mainWin.openFile(args.at(0));
+    if (!args.isEmpty())
+        mainWin.openFiles(args);
 
     if (parser.isSet(rateOption)) {
         bool ok;

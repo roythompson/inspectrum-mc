@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/icons">
+    <file alias="inspectrum-mc.png">inspectrum-mc.png</file>
+  </qresource>
+</RCC>

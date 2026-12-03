@@ -1,6 +1,7 @@
 /*
  *  Copyright (C) 2015, Mike Walters <mike@flomp.net>
  *  Copyright (C) 2015, Jared Boone <jared@sharebrained.com>
+ *  Copyright (C) 2026, Roy Thompson
  *
  *  This file is part of inspectrum.
  *
@@ -19,17 +20,24 @@
  */
 
 #include "spectrogramcontrols.h"
+#include <QDoubleValidator>
 #include <QIntValidator>
 #include <QFileDialog>
 #include <QSettings>
 #include <QLabel>
+#include <QHBoxLayout>
+#include <QScrollArea>
+#include <QSignalBlocker>
 #include <cmath>
+#include "collectionchannelcolor.h"
+#include "spectrogramdecimation.h"
 #include "util.h"
 
 SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent)
     : QDockWidget::QDockWidget(title, parent)
 {
     widget = new QWidget(this);
+    widget->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout = new QFormLayout(widget);
 
     fileOpenButton = new QPushButton("Open file...", widget);
@@ -40,6 +48,39 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     double_validator->setBottom(0.0);
     sampleRate->setValidator(double_validator);
     layout->addRow(new QLabel(tr("Sample rate:")), sampleRate);
+
+    collectionGroupBox = new QGroupBox(tr("Collection channels"), widget);
+    collectionGroupBox->setSizePolicy(
+        QSizePolicy::Ignored, QSizePolicy::Preferred);
+    collectionLayout = new QVBoxLayout(collectionGroupBox);
+    auto collectionModeWidget = new QWidget(collectionGroupBox);
+    auto collectionModeLayout = new QHBoxLayout(collectionModeWidget);
+    collectionModeLayout->setContentsMargins(0, 0, 0, 0);
+    collectionLayoutComboBox = new QComboBox(collectionModeWidget);
+    collectionLayoutComboBox->addItem(tr("Stacked"));
+    collectionLayoutComboBox->addItem(tr("Overlay"));
+    collectionModeLayout->addWidget(new QLabel(tr("Layout:"), collectionModeWidget));
+    collectionModeLayout->addWidget(collectionLayoutComboBox, 1);
+    collectionLayout->addWidget(collectionModeWidget);
+    collectionColorizeCheckBox = new QCheckBox(tr("Colorize channels"), collectionGroupBox);
+    collectionColorizeCheckBox->setEnabled(false);
+    collectionLayout->addWidget(collectionColorizeCheckBox);
+    auto overlayColorModeWidget = new QWidget(collectionGroupBox);
+    auto overlayColorModeLayout = new QHBoxLayout(overlayColorModeWidget);
+    overlayColorModeLayout->setContentsMargins(0, 0, 0, 0);
+    collectionOverlayColorModeComboBox = new QComboBox(overlayColorModeWidget);
+    collectionOverlayColorModeComboBox->addItem(tr("Dominant channel"));
+    collectionOverlayColorModeComboBox->addItem(tr("RGB mix"));
+    collectionOverlayColorModeComboBox->addItem(tr("Blended hues"));
+    collectionOverlayColorModeComboBox->setToolTip(tr(
+        "Dominant shows the strongest channel hue; RGB mix is most useful "
+        "with three channels; blended hues retains the original behavior."));
+    overlayColorModeLayout->addWidget(
+        new QLabel(tr("Overlay colors:"), overlayColorModeWidget));
+    overlayColorModeLayout->addWidget(collectionOverlayColorModeComboBox, 1);
+    collectionLayout->addWidget(overlayColorModeWidget);
+    collectionGroupBox->setVisible(false);
+    layout->addRow(collectionGroupBox);
 
     // Spectrogram settings
     layout->addRow(new QLabel()); // TODO: find a better way to add an empty row?
@@ -52,10 +93,22 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     layout->addRow(new QLabel(tr("FFT size:")), fftSizeSlider);
 
     zoomLevelSlider = new QSlider(Qt::Horizontal, widget);
-    zoomLevelSlider->setRange(0, 10);
+    zoomLevelSlider->setRange(0,
+                              SpectrogramDecimation::maximumZoomExponent);
     zoomLevelSlider->setPageStep(1);
-
-    layout->addRow(new QLabel(tr("Zoom:")), zoomLevelSlider);
+    zoomLevelSlider->setTracking(false);
+    zoomLevelSlider->setToolTip(
+        tr("Native zoom updates while dragging; max-hold zoom applies on release. "
+           "Double-click the spectrogram to fit the whole file."));
+    auto zoomWidget = new QWidget(widget);
+    auto zoomLayout = new QHBoxLayout(zoomWidget);
+    zoomLayout->setContentsMargins(0, 0, 0, 0);
+    zoomLayout->addWidget(zoomLevelSlider, 1);
+    zoomLevelLabel = new QLabel(zoomWidget);
+    zoomLevelLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    zoomLevelLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    zoomLayout->addWidget(zoomLevelLabel);
+    layout->addRow(new QLabel(tr("Zoom:")), zoomWidget);
 
     powerMaxSlider = new QSlider(Qt::Horizontal, widget);
     powerMaxSlider->setRange(-140, 10);
@@ -68,6 +121,74 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     scalesCheckBox = new QCheckBox(widget);
     scalesCheckBox->setCheckState(Qt::Checked);
     layout->addRow(new QLabel(tr("Scales:")), scalesCheckBox);
+
+    tuneFrequency = new QLineEdit(widget);
+    auto frequencyValidator = new QDoubleValidator(0.0, 1.0e15, 6, tuneFrequency);
+    frequencyValidator->setNotation(QDoubleValidator::ScientificNotation);
+    tuneFrequency->setValidator(frequencyValidator);
+    tuneFrequency->setPlaceholderText(tr("Enter frequency in Hz"));
+    tuneFrequency->setToolTip(tr(
+        "SigMF tune frequency. When metadata is unavailable, enter a center "
+        "frequency in hertz to enable absolute frequency labels."));
+    layout->addRow(new QLabel(tr("Tune frequency:")), tuneFrequency);
+
+    absoluteFrequencyCheckBox = new QCheckBox(widget);
+    absoluteFrequencyCheckBox->setObjectName(
+        QStringLiteral("absoluteFrequencyCheckBox"));
+    absoluteFrequencyCheckBox->setEnabled(false);
+    absoluteFrequencyCheckBox->setToolTip(tr(
+        "Show absolute RF frequency instead of offsets from the center frequency."));
+    layout->addRow(new QLabel(tr("Absolute frequency:")),
+                   absoluteFrequencyCheckBox);
+
+    fixedFrequencyViewCheckBox = new QCheckBox(widget);
+    fixedFrequencyViewCheckBox->setEnabled(false);
+    fixedFrequencyViewCheckBox->setToolTip(tr(
+        "Place every tuned passband on one shared absolute-frequency axis. "
+        "Frequencies outside the instantaneous tuned bandwidth are left blank."));
+    layout->addRow(new QLabel(tr("Fixed RF span:")),
+                   fixedFrequencyViewCheckBox);
+
+    hoverTimeLabel = new QLabel(tr("—"), widget);
+    hoverTimeLabel->setObjectName(QStringLiteral("hoverTimeValue"));
+    hoverTimeLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    hoverTimeLabel->setWordWrap(true);
+    hoverTimeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    hoverTimeLabel->setToolTip(tr(
+        "Timeline time at the center of the spectrogram pixel under the pointer."));
+
+    hoverUtcTimeLabel = new QLabel(tr("—"), widget);
+    hoverUtcTimeLabel->setObjectName(QStringLiteral("hoverUtcTimeValue"));
+    hoverUtcTimeLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    hoverUtcTimeLabel->setWordWrap(true);
+    hoverUtcTimeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    hoverUtcTimeLabel->setToolTip(tr(
+        "UTC time calculated from the closest timestamped SigMF capture or annotation."));
+
+    hoverFrequencyLabel = new QLabel(tr("—"), widget);
+    hoverFrequencyLabel->setObjectName(QStringLiteral("hoverFrequencyValue"));
+    hoverFrequencyLabel->setSizePolicy(
+        QSizePolicy::Expanding, QSizePolicy::Preferred);
+    hoverFrequencyLabel->setWordWrap(true);
+    hoverFrequencyLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    hoverFrequencyLabel->setToolTip(tr(
+        "Absolute frequency at the spectrogram row under the pointer."));
+
+    // Keep readouts usable when the Controls dock is narrow. A normal two-
+    // column QFormLayout may legally collapse its field column to zero when
+    // the dock is resized; spanning rows give each value the full pane width.
+    const auto addHoverReadout = [this](const QString &title, QLabel *value) {
+        auto row = new QWidget(widget);
+        auto rowLayout = new QVBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(1);
+        rowLayout->addWidget(new QLabel(title, row));
+        rowLayout->addWidget(value);
+        layout->addRow(row);
+    };
+    addHoverReadout(tr("Hover time:"), hoverTimeLabel);
+    addHoverReadout(tr("Hover UTC:"), hoverUtcTimeLabel);
+    addHoverReadout(tr("Hover frequency:"), hoverFrequencyLabel);
 
     // Time selection settings
     layout->addRow(new QLabel()); // TODO: find a better way to add an empty row?
@@ -100,17 +221,176 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     annosCheckBox = new QCheckBox(widget);
     layout->addRow(new QLabel(tr("Display Annotations:")), annosCheckBox);
     commentsCheckBox = new QCheckBox(widget);
-    layout->addRow(new QLabel(tr("Display annotation comments tooltips:")), commentsCheckBox);
+    layout->addRow(new QLabel(tr("Display tooltips:")), commentsCheckBox);
 
     widget->setLayout(layout);
-    setWidget(widget);
+    auto scrollArea = new QScrollArea(this);
+    scrollArea->setObjectName(QStringLiteral("controlsScrollArea"));
+    scrollArea->setWidgetResizable(true);
+    scrollArea->setFrameShape(QFrame::NoFrame);
+    scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scrollArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scrollArea->setMinimumSize(0, 0);
+    scrollArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    scrollArea->setWidget(widget);
+    setWidget(scrollArea);
 
     connect(fftSizeSlider, &QSlider::valueChanged, this, &SpectrogramControls::fftSizeChanged);
     connect(zoomLevelSlider, &QSlider::valueChanged, this, &SpectrogramControls::zoomLevelChanged);
+    connect(zoomLevelSlider, &QSlider::sliderMoved, this,
+            [this](int exponent) {
+                updateZoomLevelLabel(exponent, exponent < 0);
+                if (exponent >= 0)
+                    applyZoomExponent(exponent);
+            });
     connect(fileOpenButton, &QPushButton::clicked, this, &SpectrogramControls::fileOpenButtonClicked);
     connect(cursorsCheckBox, &QCheckBox::stateChanged, this, &SpectrogramControls::cursorsStateChanged);
     connect(powerMinSlider, &QSlider::valueChanged, this, &SpectrogramControls::powerMinChanged);
     connect(powerMaxSlider, &QSlider::valueChanged, this, &SpectrogramControls::powerMaxChanged);
+    connect(absoluteFrequencyCheckBox, &QCheckBox::toggled,
+            this, [this](bool checked) {
+                fixedFrequencyViewCheckBox->setEnabled(
+                    checked && absoluteFrequencyCheckBox->isEnabled());
+                if (!checked)
+                    fixedFrequencyViewCheckBox->setChecked(false);
+                emit absoluteFrequencyScaleChanged(checked);
+            });
+    connect(fixedFrequencyViewCheckBox, &QCheckBox::toggled,
+            this, &SpectrogramControls::fixedFrequencyViewChanged);
+    connect(tuneFrequency, &QLineEdit::textChanged,
+            this, &SpectrogramControls::tuneFrequencyChanged);
+    connect(collectionLayoutComboBox,
+            static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int index) {
+                updateCollectionColorControls();
+                updateCollectionChannelColors();
+                emit collectionOverlayChanged(index == 1);
+            });
+    connect(collectionColorizeCheckBox, &QCheckBox::toggled, this,
+            [this](bool checked) {
+                updateCollectionColorControls();
+                updateCollectionChannelColors();
+                emit collectionOverlayColorizedChanged(checked);
+            });
+    connect(collectionOverlayColorModeComboBox,
+            static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int index) {
+                updateCollectionChannelColors();
+                emit collectionOverlayColorModeChanged(index);
+            });
+}
+
+void SpectrogramControls::setFrequencyInformation(
+    bool available, double centerFrequencyHz, bool selectAbsoluteByDefault)
+{
+    {
+        const QSignalBlocker blocker(tuneFrequency);
+        tuneFrequency->setReadOnly(available);
+        tuneFrequency->setText(
+            available ? QString::number(centerFrequencyHz, 'g', 15) : QString());
+    }
+    absoluteFrequencyCheckBox->setEnabled(available);
+    if (!available) {
+        absoluteFrequencyCheckBox->setChecked(false);
+        fixedFrequencyViewCheckBox->setChecked(false);
+    } else if (selectAbsoluteByDefault) {
+        absoluteFrequencyCheckBox->setChecked(true);
+        fixedFrequencyViewCheckBox->setChecked(false);
+    }
+    fixedFrequencyViewCheckBox->setEnabled(
+        available && absoluteFrequencyCheckBox->isChecked());
+    emit frequencyOverrideChanged(0.0, false);
+}
+
+void SpectrogramControls::tuneFrequencyChanged(const QString &text)
+{
+    bool parsed = false;
+    const double frequencyHz = text.toDouble(&parsed);
+    const bool valid = parsed && !text.trimmed().isEmpty()
+        && tuneFrequency->hasAcceptableInput();
+    absoluteFrequencyCheckBox->setEnabled(valid);
+    if (!valid) {
+        absoluteFrequencyCheckBox->setChecked(false);
+        fixedFrequencyViewCheckBox->setChecked(false);
+    }
+    fixedFrequencyViewCheckBox->setEnabled(
+        valid && absoluteFrequencyCheckBox->isChecked());
+    emit frequencyOverrideChanged(frequencyHz, valid);
+}
+
+void SpectrogramControls::setCollectionChannels(
+    const QStringList &labels, bool preserveSettings)
+{
+    std::vector<bool> previousVisibility;
+    previousVisibility.reserve(collectionChannelCheckBoxes.size());
+    for (auto checkBox : collectionChannelCheckBoxes)
+        previousVisibility.push_back(checkBox->isChecked());
+    clearCollectionChannels();
+
+    if (!preserveSettings) {
+        const QSignalBlocker blocker(collectionLayoutComboBox);
+        collectionLayoutComboBox->setCurrentIndex(0);
+        {
+            const QSignalBlocker colorBlocker(collectionColorizeCheckBox);
+            collectionColorizeCheckBox->setChecked(false);
+        }
+        {
+            const QSignalBlocker modeBlocker(collectionOverlayColorModeComboBox);
+            collectionOverlayColorModeComboBox->setCurrentIndex(
+                static_cast<int>(CollectionOverlayColorMode::DominantChannel));
+        }
+    }
+    collectionColorizeCheckBox->setEnabled(!labels.isEmpty());
+    updateCollectionColorControls();
+
+    for (int index = 0; index < labels.size(); ++index) {
+        auto checkBox = new QCheckBox(labels[index], collectionGroupBox);
+        checkBox->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        checkBox->setToolTip(labels[index]);
+        checkBox->setChecked(
+            index >= static_cast<int>(previousVisibility.size())
+            || previousVisibility[static_cast<std::size_t>(index)]);
+        connect(checkBox, &QCheckBox::toggled, this,
+                [this, index](bool checked) {
+                    emit collectionChannelVisibilityChanged(index, checked);
+                });
+        collectionLayout->addWidget(checkBox);
+        collectionChannelCheckBoxes.push_back(checkBox);
+    }
+    collectionGroupBox->setVisible(!labels.isEmpty());
+    updateCollectionChannelColors();
+}
+
+void SpectrogramControls::clearCollectionChannels()
+{
+    for (auto checkBox : collectionChannelCheckBoxes) {
+        collectionLayout->removeWidget(checkBox);
+        delete checkBox;
+    }
+    collectionChannelCheckBoxes.clear();
+    collectionGroupBox->setVisible(false);
+}
+
+void SpectrogramControls::updateCollectionChannelColors()
+{
+    const bool colorized = collectionColorizeCheckBox->isChecked();
+    const bool rgbMix = collectionLayoutComboBox->currentIndex() == 1
+        && collectionOverlayColorModeComboBox->currentIndex()
+            == static_cast<int>(CollectionOverlayColorMode::RgbMix);
+    for (std::size_t index = 0; index < collectionChannelCheckBoxes.size(); ++index) {
+        const char *color = rgbMix ? collectionRgbChannelColorName(index)
+                                   : collectionChannelColorName(index);
+        collectionChannelCheckBoxes[index]->setStyleSheet(colorized
+            ? QString("QCheckBox { color: %1; }").arg(color)
+            : QString());
+    }
+}
+
+void SpectrogramControls::updateCollectionColorControls()
+{
+    collectionOverlayColorModeComboBox->setEnabled(
+        collectionLayoutComboBox->currentIndex() == 1
+        && collectionColorizeCheckBox->isChecked());
 }
 
 void SpectrogramControls::clearCursorLabels()
@@ -145,14 +425,56 @@ void SpectrogramControls::setDefaults()
     fftSizeSlider->setValue(settings.value("FFTSize", 9).toInt());
     powerMaxSlider->setValue(settings.value("PowerMax", 0).toInt());
     powerMinSlider->setValue(settings.value("PowerMin", -100).toInt());
-    zoomLevelSlider->setValue(settings.value("ZoomLevel", 0).toInt());
+    resetTimeZoom();
+}
+
+void SpectrogramControls::resetTimeZoom()
+{
+    QSettings settings;
+    settings.setValue("ZoomLevel", 0);
+    zoomLevelSlider->setValue(0);
+    updateZoomLevelLabel(0);
 }
 
 void SpectrogramControls::fftOrZoomChanged(void)
 {
-    int fftSize = pow(2, fftSizeSlider->value());
-    int zoomLevel = std::min(fftSize, (int)pow(2, zoomLevelSlider->value()));
-    emit fftOrZoomChanged(fftSize, zoomLevel);
+    applyZoomExponent(zoomLevelSlider->value());
+}
+
+void SpectrogramControls::applyZoomExponent(int exponent)
+{
+    const int fftSize = pow(2, fftSizeSlider->value());
+    const int zoomLevel = exponent >= 0 ? std::min(fftSize, 1 << exponent) : 1;
+    const int timeDecimation = decimationForZoomExponent(exponent);
+    updateZoomLevelLabel(exponent);
+    emit fftOrZoomChanged(fftSize, zoomLevel, timeDecimation);
+}
+
+int SpectrogramControls::decimationForZoomExponent(int exponent) const
+{
+    if (exponent == fitZoomExponent)
+        return fitTimeDecimation;
+    return SpectrogramDecimation::timeDecimationForExponent(exponent);
+}
+
+void SpectrogramControls::updateZoomLevelLabel(int exponent, bool preview)
+{
+    const int fftSize = 1 << fftSizeSlider->value();
+    const int zoomLevel = exponent >= 0 ? std::min(fftSize, 1 << exponent) : 1;
+    const int timeDecimation = decimationForZoomExponent(exponent);
+    const QString suffix = preview ? tr(" · release to apply") : QString();
+    if (timeDecimation > 1) {
+        const QString prefix = exponent == fitZoomExponent ? tr("Fit · ")
+                                                           : QString();
+        zoomLevelLabel->setText(
+            prefix + tr("1:%1 max-hold").arg(timeDecimation) + suffix);
+        zoomLevelLabel->setStyleSheet("QLabel { color: #ffb000; font-weight: bold; }");
+    } else {
+        const QString level = zoomLevel == 1 ? tr("1:1 native")
+                                              : tr("%1x").arg(zoomLevel);
+        zoomLevelLabel->setText(level + suffix);
+        zoomLevelLabel->setStyleSheet(QString());
+    }
 }
 
 void SpectrogramControls::fftSizeChanged(int value)
@@ -184,9 +506,12 @@ void SpectrogramControls::powerMaxChanged(int value)
 void SpectrogramControls::fileOpenButtonClicked()
 {
     QSettings settings;
-    QString fileName;
+    QStringList fileNames;
     QFileDialog fileSelect(this);
+    fileSelect.setFileMode(QFileDialog::ExistingFiles);
     fileSelect.setNameFilter(tr("All files (*);;"
+                "SigMF Collections (*.sigmf-collection);;"
+                "SigMF Recordings (*.sigmf-meta *.sigmf-data);;"
                 "complex<float> file (*.cfile *.cf32 *.fc32);;"
                 "complex<int8> HackRF file (*.cs8 *.sc8 *.c8);;"
                 "complex<int16> Fancy file (*.cs16 *.sc16 *.c16);;"
@@ -205,7 +530,7 @@ void SpectrogramControls::fileOpenButtonClicked()
 
     if(fileSelect.exec())
     {
-        fileName = fileSelect.selectedFiles()[0];
+        fileNames = fileSelect.selectedFiles();
 
         // Remember the state of the dialog for the next time
         QByteArray dialogState = fileSelect.saveState();
@@ -213,8 +538,8 @@ void SpectrogramControls::fileOpenButtonClicked()
         settings.setValue("OpenFileFilter", fileSelect.selectedNameFilter());
     }
 
-    if (!fileName.isEmpty())
-        emit openFile(fileName);
+    if (!fileNames.isEmpty())
+        emit openFiles(fileNames);
 }
 
 void SpectrogramControls::timeSelectionChanged(float time)
@@ -237,6 +562,67 @@ void SpectrogramControls::zoomIn()
 void SpectrogramControls::zoomOut()
 {
     zoomLevelSlider->setValue(zoomLevelSlider->value() - 1);
+}
+
+void SpectrogramControls::setTimeZoomExponent(int exponent)
+{
+    zoomLevelSlider->setValue(clamp(
+        exponent, zoomLevelSlider->minimum(), zoomLevelSlider->maximum()));
+}
+
+void SpectrogramControls::setMinimumTimeZoomExponent(int exponent,
+                                                      int fitDecimation)
+{
+    const int boundedExponent = clamp(
+        exponent, SpectrogramDecimation::minimumSupportedZoomExponent, 0);
+    const int boundedDecimation = clamp(
+        fitDecimation, 1, SpectrogramDecimation::maximumTimeDecimation);
+    const bool fitChanged = boundedExponent != fitZoomExponent
+        || boundedDecimation != fitTimeDecimation;
+    const int previousValue = zoomLevelSlider->value();
+
+    fitZoomExponent = boundedExponent;
+    fitTimeDecimation = boundedDecimation;
+    {
+        const QSignalBlocker blocker(zoomLevelSlider);
+        zoomLevelSlider->setMinimum(fitZoomExponent);
+    }
+
+    const bool valueWasClamped = zoomLevelSlider->value() != previousValue;
+    const bool isAtFit = zoomLevelSlider->value() == fitZoomExponent;
+    if (valueWasClamped || (isAtFit && fitChanged))
+        applyZoomExponent(zoomLevelSlider->value());
+    else
+        updateZoomLevelLabel(zoomLevelSlider->value());
+}
+
+void SpectrogramControls::showCollectionChannel(int channel)
+{
+    if (channel < 0 || channel >= static_cast<int>(collectionChannelCheckBoxes.size()))
+        return;
+    collectionChannelCheckBoxes[channel]->setChecked(true);
+}
+
+void SpectrogramControls::setHoverPosition(
+    quint64 sample, double timeSeconds, double frequencyHz, QString utcTime,
+    bool valid)
+{
+    if (!valid) {
+        hoverTimeLabel->setText(tr("—"));
+        hoverUtcTimeLabel->setText(tr("—"));
+        hoverFrequencyLabel->setText(tr("—"));
+        return;
+    }
+
+    hoverTimeLabel->setText(
+        tr("%1 s  (sample %2)")
+            .arg(QString::number(timeSeconds, 'f', 12))
+            .arg(sample));
+    hoverUtcTimeLabel->setText(utcTime.isEmpty() ? tr("—") : utcTime);
+    QString frequency = QString::number(frequencyHz / 1.0e6, 'f', 6);
+    if (!absoluteFrequencyCheckBox->isChecked() && frequencyHz > 0.0)
+        frequency.prepend(QLatin1Char('+'));
+    hoverFrequencyLabel->setText(tr("%1 MHz").arg(frequency));
 }
 
 void SpectrogramControls::enableAnnotations(bool enabled) {
