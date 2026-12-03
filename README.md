@@ -7,7 +7,7 @@ Inspectrum is a tool for analysing captured signals, primarily from
 software-defined radio receivers. inspectrum-mc is distributed under GPL-3.0,
 like inspectrum.
 
-![inspectrum screenshot](/screenshot.jpg)
+![inspectrum-mc showing a five-channel SigMF Collection in the stacked layout with the Annotations panel](docs/images/multichannel.jpg)
 
 ## Features
  * Large (100GB+) file support
