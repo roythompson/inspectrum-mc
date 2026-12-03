@@ -77,8 +77,15 @@ Overlay color modes:
   channels overlapping show yellow, magenta or cyan; all three show white.
 - **Blended hues**: channels are added together with equal weight.
 
+To reorder channels in **Stacked** layout, drag a channel's name label (top
+left of its row) up or down. The pointer changes to a vertical arrow over the
+label. A yellow line marks where the channel will land, and it moves when you
+release. Only the display order changes: channel colors, the Controls dock list
+and the Annotations panel keep the file order. Files added with **Add file…**
+join at the bottom.
+
 Opening a new collection shows every channel again and resets to **Stacked**
-with the standard palette. **Dominant channel** is preselected for the next time
+with the standard palette and the file order. **Dominant channel** is preselected for the next time
 you switch to **Overlay**.
 
 ## Time zoom and max-hold
@@ -227,6 +234,7 @@ Filters on different columns combine. They apply to the overview, the table and
 | Ctrl+click | Spectrogram | Zoom out one step |
 | Double-click | Spectrogram | Fit the whole file |
 | Right-click | Spectrogram | **Add file…** |
+| Drag a channel label | Spectrogram (Stacked) | Move the channel up or down |
 | Click | Spectrogram, overview or table | Select an annotation |
 | Right-click | Overview marker or table row | Filter by that value |
 | Drag | Overview | Zoom to the selected time range |

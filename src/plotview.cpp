@@ -67,9 +67,13 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
     std::vector<bool> previousVisibility(channelLayout.channelCount());
     for (std::size_t channel = 0; channel < previousVisibility.size(); ++channel)
         previousVisibility[channel] = channelLayout.isVisible(channel);
+    const auto previousOrder = channelLayout.displayOrder();
     const bool previousColorized = collectionOverlayColorized;
     const auto previousColorMode = collectionOverlayColorMode;
     zoomWindowActive = false;
+    draggedChannel = -1;
+    channelDropBefore = -1;
+    channelHeaderHovered = false;
     viewport()->unsetCursor();
     emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
     if (mainSampleSource)
@@ -127,6 +131,16 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
                  && channel < spectrogramPlots.size(); ++channel) {
             channelLayout.setVisible(channel, previousVisibility[channel]);
         }
+        // Added files keep the user's order and join at the bottom.
+        std::vector<std::size_t> order;
+        for (std::size_t channel : previousOrder) {
+            if (channel < spectrogramPlots.size())
+                order.push_back(channel);
+        }
+        for (std::size_t channel = previousOrder.size();
+             channel < spectrogramPlots.size(); ++channel)
+            order.push_back(channel);
+        channelLayout.setDisplayOrder(order);
     }
     updateChannelLabelRows();
     updateChannelColorTints();
@@ -269,7 +283,7 @@ std::vector<PlotView::PositionedPlot> PlotView::positionedPlots() const
         }
         y = overlaidHeight;
     } else {
-        for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
+        for (std::size_t index : channelLayout.displayOrder()) {
             if (!channelLayout.isVisible(index))
                 continue;
             positioned.push_back({spectrogramPlots[index], y, true});
@@ -436,6 +450,97 @@ bool PlotView::isOverPrimarySpectrogram(int viewportY) const
 {
     Plot *plot = plotAt(viewportY);
     return plot != nullptr && isPrimaryPlot(plot);
+}
+
+int PlotView::channelHeaderAt(const QPoint &pos) const
+{
+    if (channelLayout.mode() != CollectionChannelLayout::Mode::Stacked
+        || channelLayout.visibleCount() < 2 || pos.y() < timeRulerHeight())
+        return -1;
+    const QFontMetrics metrics(viewport()->font());
+    for (const auto &placement : positionedPlots()) {
+        if (!placement.primary)
+            continue;
+        const auto *spectrogram = static_cast<const SpectrogramPlot *>(placement.plot);
+        const QRect plotRect(0, plotViewportY(placement.y),
+                             viewport()->width(), placement.plot->height());
+        if (spectrogram->channelLabelRect(plotRect, metrics).contains(pos)) {
+            const auto found = std::find(spectrogramPlots.begin(),
+                                         spectrogramPlots.end(), spectrogram);
+            return static_cast<int>(found - spectrogramPlots.begin());
+        }
+    }
+    return -1;
+}
+
+// Returns the channel to insert before, or the channel count for the bottom.
+int PlotView::channelDropTargetAt(int viewportY, int *indicatorY) const
+{
+    int lastBottom = timeRulerHeight();
+    for (const auto &placement : positionedPlots()) {
+        if (!placement.primary)
+            continue;
+        const int top = plotViewportY(placement.y);
+        const int height = placement.plot->height();
+        if (viewportY < top + height / 2) {
+            *indicatorY = top;
+            const auto found = std::find(spectrogramPlots.begin(),
+                                         spectrogramPlots.end(), placement.plot);
+            return static_cast<int>(found - spectrogramPlots.begin());
+        }
+        lastBottom = top + height;
+    }
+    *indicatorY = lastBottom;
+    return static_cast<int>(spectrogramPlots.size());
+}
+
+bool PlotView::handleChannelDrag(QEvent::Type type, QMouseEvent *event)
+{
+    if (type == QEvent::MouseButtonPress) {
+        if (event->button() != Qt::LeftButton)
+            return false;
+        const int channel = channelHeaderAt(event->pos());
+        if (channel < 0)
+            return false;
+        draggedChannel = channel;
+        channelDropBefore = channelDropTargetAt(event->pos().y(),
+                                                &channelDropIndicatorY);
+        viewport()->setCursor(Qt::SizeVerCursor);
+        viewport()->update();
+        return true;
+    }
+
+    if (type == QEvent::MouseMove) {
+        if (draggedChannel >= 0) {
+            channelDropBefore = channelDropTargetAt(event->pos().y(),
+                                                    &channelDropIndicatorY);
+            viewport()->update();
+            return true;
+        }
+        const bool overHeader = event->buttons() == Qt::NoButton
+            && channelHeaderAt(event->pos()) >= 0;
+        if (overHeader != channelHeaderHovered) {
+            channelHeaderHovered = overHeader;
+            // QGraphicsView's hand-drag mode shows the open hand everywhere else.
+            viewport()->setCursor(overHeader ? Qt::SizeVerCursor : Qt::OpenHandCursor);
+        }
+        return false;
+    }
+
+    if (type == QEvent::MouseButtonRelease && draggedChannel >= 0
+        && event->button() == Qt::LeftButton) {
+        const int channel = draggedChannel;
+        const int before = channelDropTargetAt(event->pos().y(),
+                                               &channelDropIndicatorY);
+        draggedChannel = -1;
+        channelDropBefore = -1;
+        channelHeaderHovered = false;
+        viewport()->setCursor(Qt::OpenHandCursor);
+        channelLayout.moveChannelBefore(channel, before);
+        updateView();
+        return true;
+    }
+    return false;
 }
 
 int PlotView::minimumTimeZoomExponent() const
@@ -750,6 +855,8 @@ bool PlotView::viewportEvent(QEvent *event) {
             finishZoomWindow(mouseEvent);
             return true;
         }
+        if (handleChannelDrag(event->type(), mouseEvent))
+            return true;
 
         if (mouseEvent->pos().y() >= timeRulerHeight()) {
             const auto positioned = positionedPlots();
@@ -1037,6 +1144,17 @@ void PlotView::paintEvent(QPaintEvent *event)
         QRect plotRect(0, plotViewportY(placement.y),
                        width(), placement.plot->height());
         placement.plot->paintFront(painter, plotRect, viewRange);
+    }
+    if (draggedChannel >= 0 && channelDropBefore >= 0) {
+        const QColor dropColor(255, 200, 0);
+        for (const auto &placement : positioned) {
+            if (placement.plot == spectrogramPlots[draggedChannel]) {
+                painter.setPen(QPen(dropColor, 2, Qt::DashLine));
+                painter.drawRect(QRect(1, plotViewportY(placement.y) + 1,
+                                       width() - 3, placement.plot->height() - 3));
+            }
+        }
+        painter.fillRect(QRect(0, channelDropIndicatorY - 2, width(), 4), dropColor);
     }
     painter.restore();
     if (cursorsEnabled)

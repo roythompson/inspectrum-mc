@@ -401,16 +401,23 @@ void SpectrogramPlot::paintFront(QPainter &painter, QRect &rect, range_t<size_t>
 
     if (!channelLabel.isEmpty()) {
         painter.save();
-        QFontMetrics metrics(painter.font());
-        const int headerY = rect.top() + 5 + channelLabelRow * (metrics.height() + 10);
-        QRect header(rect.left() + 5, headerY,
-                     metrics.horizontalAdvance(channelLabel) + 14, metrics.height() + 8);
+        const QRect header = channelLabelRect(rect, QFontMetrics(painter.font()));
         painter.fillRect(header, QColor(0, 0, 0, 180));
         painter.setPen(colorTint.isValid() ? colorTint : QColor(Qt::white));
         painter.drawText(header.adjusted(7, 4, -7, -4), Qt::AlignLeft | Qt::AlignVCenter,
                          channelLabel);
         painter.restore();
     }
+}
+
+QRect SpectrogramPlot::channelLabelRect(const QRect &rect,
+                                        const QFontMetrics &metrics) const
+{
+    if (channelLabel.isEmpty())
+        return QRect();
+    const int headerY = rect.top() + 5 + channelLabelRow * (metrics.height() + 10);
+    return QRect(rect.left() + 5, headerY,
+                 metrics.horizontalAdvance(channelLabel) + 14, metrics.height() + 8);
 }
 
 void SpectrogramPlot::paintFrequencyScale(
@@ -582,13 +589,8 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
 
     visibleAnnotationLocations.clear();
     std::vector<QRect> occupiedLabelRects;
-    if (!channelLabel.isEmpty()) {
-        const int headerY = rect.top() + 5
-            + channelLabelRow * (fm.height() + 10);
-        occupiedLabelRects.emplace_back(
-            rect.left() + 5, headerY,
-            fm.horizontalAdvance(channelLabel) + 14, fm.height() + 8);
-    }
+    if (!channelLabel.isEmpty())
+        occupiedLabelRects.push_back(channelLabelRect(rect, fm));
 
     const auto placeAnnotationLabel = [&](int markerX, int preferredTop,
                                            const QString &text,

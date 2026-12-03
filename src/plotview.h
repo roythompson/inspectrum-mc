@@ -144,6 +144,10 @@ private:
     QPoint zoomWindowCurrent;
     int zoomWindowPlotTop = 0;
     int zoomWindowPlotHeight = 0;
+    int draggedChannel = -1;
+    int channelDropBefore = -1;
+    int channelDropIndicatorY = 0;
+    bool channelHeaderHovered = false;
 
     void addPlot(Plot *plot);
     void emitTimeSelection();
@@ -170,6 +174,9 @@ private:
     void updateZoomWindow(QMouseEvent *event);
     void finishZoomWindow(QMouseEvent *event);
     bool isOverPrimarySpectrogram(int viewportY) const;
+    int channelHeaderAt(const QPoint &pos) const;
+    int channelDropTargetAt(int viewportY, int *indicatorY) const;
+    bool handleChannelDrag(QEvent::Type type, QMouseEvent *event);
     int wholeFileTimeDecimation() const;
     int minimumTimeZoomExponent() const;
     void updateTimeZoomRange();

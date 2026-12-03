@@ -22,6 +22,7 @@
 
 #include <QCache>
 #include <QColor>
+#include <QFontMetrics>
 #include <QImage>
 #include <QRect>
 #include <QSet>
@@ -98,6 +99,8 @@ public:
     QString *mouseAnnotationComment(const QMouseEvent *event);
     void setChannelLabel(const QString &label) { channelLabel = label; }
     void setChannelLabelRow(int row) { channelLabelRow = row; }
+    // Empty when the plot has no channel label.
+    QRect channelLabelRect(const QRect &rect, const QFontMetrics &metrics) const;
     void setColorTint(const QColor &color);
     QColor colorTintValue() const { return colorTint; }
     double frequencyAtPixel(int y, size_t sample, bool absolute) const;

@@ -195,6 +195,30 @@ int main(int argc, char **argv)
         require(layout.rowFor(1) == -1 && !layout.setVisible(3, false),
                 "collection visibility bounds were not enforced");
 
+        CollectionChannelLayout ordered;
+        ordered.reset(3);
+        require(ordered.moveChannelBefore(2, 0)
+                    && ordered.displayOrder() == std::vector<std::size_t>({2, 0, 1}),
+                "dragging the last channel to the top did not reorder it");
+        require(ordered.rowFor(2) == 0 && ordered.rowFor(0) == 1 && ordered.rowFor(1) == 2,
+                "stacked rows did not follow the display order");
+        require(ordered.moveChannelBefore(2, ordered.channelCount())
+                    && ordered.displayOrder() == std::vector<std::size_t>({0, 1, 2}),
+                "dropping a channel past the last row did not move it to the bottom");
+        ordered.setVisible(1, false);
+        require(ordered.moveChannelBefore(2, 0) && ordered.rowFor(2) == 0
+                    && ordered.rowFor(0) == 1 && ordered.rowFor(1) == -1,
+                "hidden channels were counted as stacked rows after reordering");
+        require(!ordered.moveChannelBefore(3, 0) && !ordered.moveChannelBefore(0, 4),
+                "channel reordering bounds were not enforced");
+        require(!ordered.setDisplayOrder({0, 0, 1}) && !ordered.setDisplayOrder({0, 1})
+                    && ordered.setDisplayOrder({1, 2, 0})
+                    && ordered.displayOrder() == std::vector<std::size_t>({1, 2, 0}),
+                "display order accepted a list that is not a permutation of the channels");
+        ordered.reset(3);
+        require(ordered.displayOrder() == std::vector<std::size_t>({0, 1, 2}),
+                "reset did not restore the file order");
+
         const float fineSpectrogram[] = {
             -80.0f, -20.0f, -60.0f,
             -30.0f, -40.0f, -70.0f,

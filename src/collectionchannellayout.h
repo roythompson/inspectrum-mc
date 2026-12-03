@@ -6,7 +6,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <numeric>
 #include <vector>
 
 class CollectionChannelLayout
@@ -20,6 +22,8 @@ public:
     void reset(std::size_t channelCount)
     {
         visibility.assign(channelCount, true);
+        order.resize(channelCount);
+        std::iota(order.begin(), order.end(), std::size_t{0});
         layoutMode = Mode::Stacked;
     }
 
@@ -46,6 +50,37 @@ public:
         return count;
     }
 
+    // Channel indices from the top of the stacked layout to the bottom.
+    const std::vector<std::size_t> &displayOrder() const { return order; }
+
+    bool setDisplayOrder(const std::vector<std::size_t> &newOrder)
+    {
+        if (newOrder.size() != order.size())
+            return false;
+        auto sorted = newOrder;
+        std::sort(sorted.begin(), sorted.end());
+        for (std::size_t index = 0; index < sorted.size(); ++index) {
+            if (sorted[index] != index)
+                return false;
+        }
+        order = newOrder;
+        return true;
+    }
+
+    // before == channelCount() moves the channel to the bottom.
+    bool moveChannelBefore(std::size_t channel, std::size_t before)
+    {
+        if (channel >= order.size() || before > order.size())
+            return false;
+        if (channel == before)
+            return true;
+        order.erase(std::find(order.begin(), order.end(), channel));
+        const auto target = before == channelCount()
+            ? order.end() : std::find(order.begin(), order.end(), before);
+        order.insert(target, channel);
+        return true;
+    }
+
     void setMode(Mode mode) { layoutMode = mode; }
     Mode mode() const { return layoutMode; }
 
@@ -57,8 +92,11 @@ public:
             return 0;
 
         int row = 0;
-        for (std::size_t index = 0; index < channel; ++index)
+        for (std::size_t index : order) {
+            if (index == channel)
+                break;
             row += visibility[index] ? 1 : 0;
+        }
         return row;
     }
 
@@ -70,5 +108,6 @@ public:
 
 private:
     std::vector<bool> visibility;
+    std::vector<std::size_t> order;
     Mode layoutMode = Mode::Stacked;
 };

@@ -17,6 +17,7 @@ like inspectrum.
  * Export of selected time period, filtered samples and demodulated data
  * Sample-aligned SigMF Collection channels with per-channel visibility controls
  * Stacked or equally blended overlay layouts for enabled Collection channels
+ * Drag-to-reorder channels in the stacked layout
  * Extended time zoom-out with per-frequency-bin max-hold decimation
  * Shared Collection pan, zoom, cursors, FFT, power, scale, and annotation controls
  * Per-channel role headers and calibration/invalid/tune/gap event colors
