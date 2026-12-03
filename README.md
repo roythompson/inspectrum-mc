@@ -22,28 +22,75 @@ like inspectrum.
  * Per-channel role headers and calibration/invalid/tune/gap event colors
 
 ## Install
-inspectrum-mc is built from source (see **Build from source** below). The
-package-manager installs listed here provide upstream inspectrum, not
-inspectrum-mc.
+inspectrum-mc is not available from any package manager, so build it from
+source as described below. The `inspectrum` packages in Linux distributions,
+Homebrew, MacPorts and conda are upstream inspectrum, without the features
+above. These instructions cover Linux and macOS.
 
-### Linux
-Install inspectrum with your package manager, it should be present in most distros.
+## Build from source
+### Prerequisites
 
-### macOS
- * [Homebrew](https://formulae.brew.sh/formula/inspectrum)
- * [MacPorts](https://ports.macports.org/port/inspectrum/)
+ * CMake 3.5 or newer and a C++14 compiler
+ * Qt 6 or Qt 5 (Core, Concurrent and Widgets)
+ * FFTW 3.x, single precision (`fftw3f`)
+ * [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) v1.3.0 or newer
+ * pkg-config
 
-Source builds produce `build/src/inspectrum-mc.app` by default on macOS.
-Launch the application bundle with `open build/src/inspectrum-mc.app` so
-macOS uses its inspectrum-mc Dock and application-switcher icon. Pass a
-capture on first launch with `open -a build/src/inspectrum-mc.app file`.
-To retain normal command-line arguments and terminal output, run the executable
-inside the bundle directly:
+### Install the prerequisites
 
-    ./build/src/inspectrum-mc.app/Contents/MacOS/inspectrum-mc file
+Ubuntu or Debian:
+
+    sudo apt install build-essential cmake pkg-config libfftw3-dev libliquid-dev libgl1-mesa-dev qt6-base-dev
+
+For Qt 5, use `qtbase5-dev` instead of `qt6-base-dev`.
+
+macOS with Homebrew:
+
+    brew install cmake pkgconf fftw liquid-dsp qt
+
+macOS with MacPorts:
+
+    sudo port install cmake pkgconfig fftw-3-single liquid-dsp qt6-qtbase
+
+### Build
+
+    git clone https://github.com/roythompson/inspectrum-mc.git
+    cd inspectrum-mc
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --parallel
+    ctest --test-dir build --output-on-failure
+
+With Homebrew, add `-DCMAKE_PREFIX_PATH="$(brew --prefix qt)"` to the first
+`cmake` command so CMake finds Homebrew's Qt.
+
+### Run
+
+On Linux the build produces `build/src/inspectrum-mc`:
+
+    ./build/src/inspectrum-mc [file...]
+
+To install it under `/usr/local/bin`, run `sudo cmake --install build`.
+
+On macOS the build produces the application bundle
+`build/src/inspectrum-mc.app`. Launch it with `open build/src/inspectrum-mc.app`
+so macOS uses its Dock and application-switcher icon, or copy it to
+`/Applications`. Pass a capture on first launch with
+`open -a build/src/inspectrum-mc.app file`. To use command-line options and see
+terminal output, run the executable inside the bundle directly:
+
+    ./build/src/inspectrum-mc.app/Contents/MacOS/inspectrum-mc [file...]
 
 Use `-DBUILD_MACOS_BUNDLE=OFF` when configuring CMake if a bare executable is
 required instead.
+
+Command-line options:
+
+ * `-r`, `--rate <Hz>` - sample rate
+ * `-f`, `--format <fmt>` - file format, overriding the file extension
+ * `--sigmf-namespace <name>` - SigMF extension namespace (see
+   **Extension metadata** below)
+
+### macOS notes
 
 On macOS with Qt 6.11.0/6.11.1, the Qt image-to-Cocoa conversion bug
 QTBUG-147602 affects runtime icons and bitmap cursors. These builds retain the
@@ -57,32 +104,12 @@ conversion; the regular CTest cursor test uses the offscreen backend.
 
 `./scripts/package-macos.sh` builds and tests the application, bundles Qt,
 FFTW, liquid-dsp, and their runtime dependencies, and writes a self-contained
-DMG and `SHA256SUMS` to `dist/`. The DMG is ad-hoc signed, not notarized; set
-`CODESIGN_IDENTITY` to use a Developer ID signature.
-
-## Windows
- * [radioconda](https://github.com/ryanvolz/radioconda)
- * [conda](https://anaconda.org/conda-forge/inspectrum)
-
-## Build from source
-### Prerequisites
-
- * cmake >= 3.1
- * fftw 3.x
- * [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) >= v1.3.0
- * pkg-config
- * qt5
-
-### Build instructions
-
-Build instructions can be found here: https://github.com/miek/inspectrum/wiki/Build
-
-### Run
-
-    ./inspectrum-mc [filename]
+DMG and `SHA256SUMS` to `dist/`. It requires the Homebrew prerequisites. The DMG
+is ad-hoc signed, not notarized; set `CODESIGN_IDENTITY` to use a Developer ID
+signature.
 
 ## Input
-inspectrum supports the following file types:
+inspectrum-mc supports the following file types:
  * `*.sigmf-collection` - ordered, SHA-512-verified SigMF Recordings
  * `*.sigmf-meta, *.sigmf-data` - SigMF recordings
  * `*.cf32`, `*.fc32`, `*.cfile` - Complex 32-bit floating point samples (GNU Radio, osmocom_fft)
@@ -97,9 +124,9 @@ inspectrum supports the following file types:
  * `*.s8` - Real 8-bit signed integer samples
  * `*.u8` - Real 8-bit unsigned integer samples
 
-If an unknown file extension is loaded, inspectrum will default to `*.cf32`.
+If an unknown file extension is loaded, inspectrum-mc will default to `*.cf32`.
 
-Note: 64-bit samples will be truncated to 32-bit before processing, as inspectrum only supports 32-bit internally.
+Note: 64-bit samples will be truncated to 32-bit before processing, as inspectrum-mc only supports 32-bit internally.
 
 ### Extension metadata
 Optional SigMF extension keys (`event`, `datetime`, `packet_datetime`, `gps`,
@@ -211,7 +238,7 @@ overview remains available in either case. The Time, UTC Time, Δ Time, and
 subsequent filtering preserves manual width adjustments.
 The **UTC Time** column shows `mc:datetime` when an annotation carries an
 explicit UTC timestamp, including PPS events; annotations without one remain
-blank. For context annotations from older conversions, inspectrum also uses the
+blank. For context annotations from older conversions, inspectrum-mc also uses the
 `core:datetime` value on the matching SigMF capture. The relative **Time** column
 continues to show the sample-derived offset from the start of the recording or
 collection.
