@@ -13,6 +13,7 @@ On macOS, read **Ctrl** as **Command** in the shortcuts below.
 - [Annotations in the spectrogram](#annotations-in-the-spectrogram)
 - [The Annotations panel](#the-annotations-panel)
 - [The Metadata panel](#the-metadata-panel)
+- [The Periodogram panel](#the-periodogram-panel)
 - [Mouse and keyboard reference](#mouse-and-keyboard-reference)
 - [Extension metadata](#extension-metadata)
 
@@ -247,6 +248,55 @@ as `core:extensions`, are collapsed nodes you can expand. A file with no
 To copy a value, select its row and press `Ctrl+C`, or right-click it and
 choose **Copy Value**. Copying an array or object copies it as JSON.
 
+## The Periodogram panel
+
+**View → Periodogram** (`Ctrl+Shift+P`) opens a panel that plays the recording
+back in time and plots the power spectrum (dB against frequency) at a playhead.
+While the panel is open, a white playhead line is drawn on the spectrogram.
+
+| Control | Effect |
+|---|---|
+| **Play** / **Pause** (`Space`) | Starts or stops playback. Pressing `Space` while the panel is closed opens it. Playing from the last sample starts again from the beginning. |
+| Speed | Seconds of recording played per second. **1×** is real time; 0.1×, 0.01× and 0.001× slow it down, and 2× and 4× speed it up. |
+| **Loop** | Continues from the start when playback reaches the end. Without it, playback stops on the last sample. |
+| **Average** | The number of consecutive FFTs around the playhead whose power is averaged. |
+| **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. **Reset** restarts it from the current spectrum. |
+
+The time of the playhead is shown at the right of the panel.
+
+The panel opens in its own window, over the middle of the main window.
+Double-clicking that window's title bar fills the screen with it, and
+double-clicking again restores its size. To dock it, drag it onto the main
+window; it then stays docked when you close and reopen it.
+
+- **Hover** the periodogram plot to read the frequency and power at the
+  pointer. A dashed line marks the frequency, a dot marks each trace's value,
+  and a box near the pointer lists the frequency and each channel's power in dB.
+  Both snap to the nearest FFT bin and update during playback.
+- **Click** the spectrogram to move the playhead there. Dragging still pans.
+- **Hovering** the spectrogram while paused shows the spectrum under the pointer.
+  Moving the pointer off the spectrogram returns to the playhead.
+- During playback the spectrogram scrolls to keep the playhead in view.
+- The plot uses the spectrogram's **FFT size**, window and **Power max** /
+  **Power min** range, so the two views read the same. The frequency axis
+  follows the **Absolute frequency** checkbox and **Tune frequency**.
+- **Fixed RF span** sets the frequency axis as it does in the spectrogram.
+  Checked, the axis covers every channel's whole tuning range, including
+  retunes, and doesn't move when a channel retunes. Unchecked, the axis shows
+  only the bands the channels cover at the playhead. Bands that don't overlap
+  are drawn side by side, and two slanted strokes mark the frequencies
+  skipped between them.
+- With several channels, each visible channel gets its own trace in its channel
+  color, with a legend. Hidden channels are left out.
+- A real-valued recording shows only positive frequencies, as the spectrogram
+  does.
+
+**Real time and what you see.** The plot is redrawn about 30 times a second. At
+1× each redraw shows the FFT, or the **Average** of FFTs, at the playhead at
+that moment, so at high sample rates most of the signal between two redraws is
+never plotted. A short burst can fall between redraws; slow playback down,
+raise **Average**, or use **Max hold** to catch it.
+
 ## Mouse and keyboard reference
 
 | Input | Where | Action |
@@ -256,6 +306,9 @@ choose **Copy Value**. Copying an array or object copies it as JSON.
 | `Ctrl+Shift+A` | Anywhere | Show or hide the Annotations panel |
 | `Ctrl+Shift+M` | Anywhere | Show or hide the Metadata panel |
 | `Ctrl+C` | Metadata panel | Copy the selected value |
+| `Ctrl+Shift+P` | Anywhere | Show or hide the Periodogram panel |
+| `Space` | Anywhere | Play or pause the periodogram playback |
+| Click | Spectrogram | Move the periodogram playhead |
 | Ctrl+drag | Spectrogram | Zoom to the selected time range |
 | Ctrl+click | Spectrogram | Zoom out one step |
 | Double-click | Spectrogram | Fit the whole file |

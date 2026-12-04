@@ -52,6 +52,9 @@ public:
     void setSampleRate(double rate);
     void setAnnotationVisibilityFilter(
         bool enabled, const std::vector<QSet<int>> &visibleIndices);
+    bool isCollectionChannelVisible(int channel) const {
+        return channel >= 0 && channelLayout.isVisible(static_cast<std::size_t>(channel));
+    }
 
 signals:
     void timeSelectionChanged(float time);
@@ -69,8 +72,13 @@ signals:
     void addFileRequested();
     // Channel indices from the top of the stacked layout to the bottom.
     void collectionChannelOrderChanged(const QList<int> &order);
+    // A plain click on the spectrogram, at the clicked sample.
+    void playheadRequested(quint64 sample);
 
 public slots:
+    // While following, the view scrolls to keep the playhead on screen.
+    void setPlayhead(quint64 sample, bool following);
+    void setPlayheadVisible(bool visible);
     void cursorsMoved();
     void enableCursors(bool enabled);
     void enableScales(bool enabled);
@@ -155,6 +163,10 @@ private:
     bool channelHeaderHovered = false;
     int channelDragY = 0;
     QTimer channelDragScrollTimer;
+    bool playheadVisible = false;
+    size_t playheadSample = 0;
+    bool playheadClickPending = false;
+    QPoint playheadClickStart;
 
     void addPlot(Plot *plot);
     void emitTimeSelection();
@@ -181,6 +193,7 @@ private:
                               const std::vector<PositionedPlot> &positioned,
                               bool tintByChannel);
     void paintZoomWindow(QPainter &painter);
+    void paintPlayhead(QPainter &painter);
     bool beginZoomWindow(QMouseEvent *event);
     void updateZoomWindow(QMouseEvent *event);
     void finishZoomWindow(QMouseEvent *event);

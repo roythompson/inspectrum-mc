@@ -897,6 +897,22 @@ bool PlotView::viewportEvent(QEvent *event) {
 
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
 
+        // A click that barely moves sets the playhead; a longer drag still pans.
+        if (playheadClickPending
+            && (mouseEvent->pos() - playheadClickStart).manhattanLength() > 4)
+            playheadClickPending = false;
+        if (event->type() == QEvent::MouseButtonRelease && playheadClickPending
+            && mouseEvent->button() == Qt::LeftButton) {
+            playheadClickPending = false;
+            if (mainSampleSource && mainSampleSource->count() > 0) {
+                const size_t sample = viewRange.minimum
+                    + static_cast<size_t>(std::max(0, mouseEvent->pos().x())) * samplesPerColumn()
+                    + samplesPerColumn() / 2;
+                emit playheadRequested(static_cast<quint64>(
+                    std::min(sample, mainSampleSource->count() - 1)));
+            }
+        }
+
         if (event->type() == QEvent::MouseButtonPress
             && beginZoomWindow(mouseEvent))
             return true;
@@ -949,6 +965,16 @@ bool PlotView::viewportEvent(QEvent *event) {
 
         if (cursorsEnabled)
             cursors.leaveEvent();
+    }
+
+    // Only a press nothing above claimed (annotation, cursor, zoom, channel
+    // drag) can become a playhead click.
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto mouseEvent = static_cast<QMouseEvent *>(event);
+        playheadClickPending = mouseEvent->button() == Qt::LeftButton
+            && mouseEvent->modifiers() == Qt::NoModifier
+            && isOverPrimarySpectrogram(mouseEvent->pos().y());
+        playheadClickStart = mouseEvent->pos();
     }
 
     // Handle parent eveents
@@ -1256,8 +1282,53 @@ void PlotView::paintEvent(QPaintEvent *event)
         painter.restore();
     }
 
+    paintPlayhead(painter);
     paintZoomWindow(painter);
 
+}
+
+void PlotView::paintPlayhead(QPainter &painter)
+{
+    if (!playheadVisible || !mainSampleSource)
+        return;
+    const int x = sampleToColumn(playheadSample) - horizontalScrollBar()->value();
+    if (x < 0 || x >= viewport()->width())
+        return;
+    const int bottom = std::min(viewport()->height(),
+                                plotViewportY(plotsHeight()));
+    painter.save();
+    painter.fillRect(QRect(x - 1, 0, 3, bottom), QColor(0, 0, 0, 160));
+    painter.fillRect(QRect(x, 0, 1, bottom), Qt::white);
+    const QPoint marker[] = {QPoint(x - 6, 0), QPoint(x + 6, 0), QPoint(x, 8)};
+    painter.setPen(Qt::black);
+    painter.setBrush(Qt::white);
+    painter.drawPolygon(marker, 3);
+    painter.restore();
+}
+
+void PlotView::setPlayhead(quint64 sample, bool following)
+{
+    playheadSample = static_cast<size_t>(sample);
+    if (following && mainSampleSource) {
+        const int column = sampleToColumn(playheadSample);
+        const int left = horizontalScrollBar()->value();
+        const int width = viewport()->width();
+        // Turn the page before the playhead reaches the right edge, leaving a
+        // little of what just played visible on the left.
+        if (column < left || column >= left + width - width / 20) {
+            horizontalScrollBar()->setValue(column - width / 10);
+            updateView();
+            return;
+        }
+    }
+    if (playheadVisible)
+        viewport()->update();
+}
+
+void PlotView::setPlayheadVisible(bool visible)
+{
+    playheadVisible = visible;
+    viewport()->update();
 }
 
 void PlotView::paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)

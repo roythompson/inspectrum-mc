@@ -118,6 +118,18 @@ MainWindow::MainWindow()
     metadataPanel->hide();
     metadataPanel->toggleViewAction()->setEnabled(false);
 
+    periodogramPanel = new PeriodogramPanel(tr("Periodogram"), this);
+    addDockWidget(Qt::RightDockWidgetArea, periodogramPanel);
+    periodogramPanel->setFloating(true);
+    periodogramPanel->hide();
+    periodogramPanel->toggleViewAction()->setEnabled(false);
+    // Space plays even while the panel is closed, and opens it.
+    addAction(periodogramPanel->playAction());
+    connect(periodogramPanel->playAction(), &QAction::toggled, this, [this](bool playing) {
+        if (playing && periodogramPanel->toggleViewAction()->isEnabled())
+            periodogramPanel->show();
+    });
+
     input = std::make_shared<InputSource>();
 
     plots = new PlotView(input);
@@ -145,6 +157,11 @@ MainWindow::MainWindow()
     metadataViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")));
     viewMenu->addAction(metadataViewAction);
     dock->setMetadataAction(metadataViewAction);
+    QAction *periodogramViewAction = periodogramPanel->toggleViewAction();
+    periodogramViewAction->setObjectName(QStringLiteral("periodogramViewAction"));
+    periodogramViewAction->setText(tr("Periodogram"));
+    periodogramViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
+    viewMenu->addAction(periodogramViewAction);
 
     // Connect dock inputs
     connect(dock, &SpectrogramControls::openFiles, this, &MainWindow::openFiles);
@@ -222,6 +239,34 @@ MainWindow::MainWindow()
             annotationTimeline, &AnnotationTimeline::setVisibleRange);
     connect(plots, &PlotView::zoomIn, dock, &SpectrogramControls::zoomIn);
     connect(plots, &PlotView::zoomOut, dock, &SpectrogramControls::zoomOut);
+
+    // The periodogram follows the spectrogram's settings and channel choices.
+    connect(dock,
+            static_cast<void (SpectrogramControls::*)(int, int, int)>(
+                &SpectrogramControls::fftOrZoomChanged),
+            periodogramPanel, [this](int fftSize, int, int) {
+                periodogramPanel->setFFTSize(fftSize);
+            });
+    connect(dock->powerMaxSlider, &QSlider::valueChanged,
+            periodogramPanel, &PeriodogramPanel::setPowerMax);
+    connect(dock->powerMinSlider, &QSlider::valueChanged,
+            periodogramPanel, &PeriodogramPanel::setPowerMin);
+    connect(dock, &SpectrogramControls::absoluteFrequencyScaleChanged,
+            periodogramPanel, &PeriodogramPanel::setAbsoluteFrequency);
+    connect(dock, &SpectrogramControls::frequencyOverrideChanged,
+            periodogramPanel, &PeriodogramPanel::setFrequencyOverride);
+    connect(dock, &SpectrogramControls::fixedFrequencyViewChanged,
+            periodogramPanel, &PeriodogramPanel::setFixedFrequencyView);
+    connect(dock, &SpectrogramControls::collectionChannelVisibilityChanged,
+            periodogramPanel, &PeriodogramPanel::setChannelVisible);
+    connect(plots, &PlotView::hoverPositionChanged,
+            periodogramPanel, &PeriodogramPanel::setHoverPosition);
+    connect(plots, &PlotView::playheadRequested,
+            periodogramPanel, &PeriodogramPanel::seek);
+    connect(periodogramPanel, &PeriodogramPanel::playheadMoved,
+            plots, &PlotView::setPlayhead);
+    connect(periodogramPanel, &QDockWidget::visibilityChanged,
+            plots, &PlotView::setPlayheadVisible);
 
     // Set defaults after making connections so everything is in sync
     dock->setDefaults();
@@ -502,6 +547,20 @@ void MainWindow::updateMetadataPanel(
         metadataPanel->hide();
 }
 
+void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels, double rate)
+{
+    std::vector<PeriodogramChannel> periodogramChannels;
+    for (const auto &channel : channels)
+        periodogramChannels.push_back({channel.source, channel.label});
+    periodogramPanel->setChannels(periodogramChannels, rate);
+    // Added files keep the channels the user hid.
+    for (std::size_t index = 0; index < channels.size(); ++index) {
+        const int channel = static_cast<int>(index);
+        periodogramPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
+    }
+    periodogramPanel->toggleViewAction()->setEnabled(!channels.empty());
+}
+
 void MainWindow::openFile(QString fileName)
 {
     // Try to parse osmocom_fft filenames and extract the sample rate and center frequency.
@@ -547,6 +606,7 @@ void MainWindow::openFile(QString fileName)
             setSampleRate(collection->sampleRate);
             updateAnnotationTimeline(
                 channels, collection->sampleRate, collection->timelineLength);
+            updatePeriodogramPanel(channels, collection->sampleRate);
         } else {
             auto loaded = std::make_shared<InputSource>();
             if (!formatOverride.empty())
@@ -567,6 +627,7 @@ void MainWindow::openFile(QString fileName)
             updateMetadataPanel(looseInputs, looseInputLabels);
             setSampleRate(input->rate());
             updateAnnotationTimeline(channels, input->rate(), input->count());
+            updatePeriodogramPanel(channels, input->rate());
         }
         QString title="%1: %2";
         this->setWindowTitle(title.arg(QApplication::applicationName(),fileName.section('/',-1,-1)));
@@ -676,6 +737,7 @@ void MainWindow::openFiles(QStringList fileNames)
         updateMetadataPanel(looseInputs, looseInputLabels);
         setSampleRate(commonRate);
         updateAnnotationTimeline(channels, commonRate, timelineLength);
+        updatePeriodogramPanel(channels, commonRate);
         setWindowTitle(tr("%1: %2 files")
             .arg(QApplication::applicationName())
             .arg(normalizedFiles.size()));
@@ -819,6 +881,7 @@ void MainWindow::addFiles(QStringList fileNames)
         updateMetadataPanel(looseInputs, looseInputLabels);
         setSampleRate(commonRate);
         updateAnnotationTimeline(channels, commonRate, timelineLength);
+        updatePeriodogramPanel(channels, commonRate);
         setWindowTitle(tr("%1: %2 channels")
             .arg(QApplication::applicationName())
             .arg(candidateInputs.size()));
@@ -862,6 +925,7 @@ void MainWindow::setSampleRate(QString rate)
     plots->setSampleRate(sampleRate);
 
     annotationTimeline->setSampleRate(sampleRate);
+    periodogramPanel->setSampleRate(sampleRate);
 
     // Save the sample rate in settings as we're likely to be opening the same file across multiple runs
     QSettings settings;

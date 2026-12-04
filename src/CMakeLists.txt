@@ -41,6 +41,8 @@ list(APPEND inspectrum_sources
     mainwindow.cpp
     metadatapanel.cpp
     inputsource.cpp
+    periodogram.cpp
+    periodogrampanel.cpp
     phasedemod.cpp
     plot.cpp
     plots.cpp
@@ -186,6 +188,26 @@ else()
 endif()
 add_test(NAME cursors_test COMMAND cursors_test)
 set_tests_properties(cursors_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(periodogram_test periodogram_test.cpp periodogram.cpp fft.cpp
+    samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(periodogram_test Qt6::Core ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(periodogram_test Qt5::Core ${FFTW_LIBRARIES})
+endif()
+add_test(NAME periodogram_test COMMAND periodogram_test)
+
+add_executable(periodogrampanel_test periodogrampanel_test.cpp periodogrampanel.cpp
+    periodogram.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(periodogrampanel_test Qt6::Core Qt6::Widgets ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(periodogrampanel_test Qt5::Core Qt5::Widgets ${FFTW_LIBRARIES})
+endif()
+add_test(NAME periodogrampanel_test COMMAND periodogrampanel_test)
+set_tests_properties(periodogrampanel_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Create uninstall target
 configure_file(
