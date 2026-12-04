@@ -113,6 +113,11 @@ MainWindow::MainWindow()
     annotationTimeline->hide();
     annotationTimeline->toggleViewAction()->setEnabled(false);
 
+    metadataPanel = new MetadataPanel(tr("Metadata"), this);
+    addDockWidget(Qt::RightDockWidgetArea, metadataPanel);
+    metadataPanel->hide();
+    metadataPanel->toggleViewAction()->setEnabled(false);
+
     input = std::make_shared<InputSource>();
 
     plots = new PlotView(input);
@@ -134,6 +139,12 @@ MainWindow::MainWindow()
     annotationsViewAction->setShortcut(
         QKeySequence(QStringLiteral("Ctrl+Shift+A")));
     viewMenu->addAction(annotationsViewAction);
+    QAction *metadataViewAction = metadataPanel->toggleViewAction();
+    metadataViewAction->setObjectName(QStringLiteral("metadataViewAction"));
+    metadataViewAction->setText(tr("Metadata"));
+    metadataViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")));
+    viewMenu->addAction(metadataViewAction);
+    dock->setMetadataAction(metadataViewAction);
 
     // Connect dock inputs
     connect(dock, &SpectrogramControls::openFiles, this, &MainWindow::openFiles);
@@ -417,23 +428,24 @@ void MainWindow::updateAnnotationTimeline(
     const bool hasAnnotations = !entries.empty();
     const quint64 magnitudeGeneration = annotationTimeline->setAnnotations(
         std::move(entries), rate, static_cast<quint64>(totalSamples));
-    annotationTimeline->toggleViewAction()->setEnabled(hasAnnotations);
-    annotationTimeline->setVisible(hasAnnotations);
-    if (hasAnnotations) {
-        // The original fixed 210 px dock works for one or two recordings but
-        // compresses a collection overview into unreadable slivers. Give each
-        // loaded channel useful initial space while leaving the dock freely
-        // resizable afterward.
-        const int visibleChannels = std::min<int>(channels.size(), 12);
-        preferredAnnotationDockHeight = 160 + visibleChannels * 25
-            + (hasStateIntervals ? 40 : 0);
-        QTimer::singleShot(0, this, [this]() {
-            const int availableHeight = std::max(210, height() - 80);
-            resizeDocks({annotationTimeline},
-                        {std::min(preferredAnnotationDockHeight, availableHeight)},
-                        Qt::Vertical);
-        });
-    }
+    // Without annotations the panel still holds the full-file magnitude
+    // overview; it hides its own table and buttons.
+    annotationTimeline->toggleViewAction()->setEnabled(true);
+    annotationTimeline->setVisible(true);
+    // The original fixed 210 px dock works for one or two recordings but
+    // compresses a collection overview into unreadable slivers. Give each
+    // loaded channel useful initial space while leaving the dock freely
+    // resizable afterward.
+    const int visibleChannels = std::min<int>(channels.size(), 12);
+    preferredAnnotationDockHeight = hasAnnotations
+        ? 160 + visibleChannels * 25 + (hasStateIntervals ? 40 : 0)
+        : 110 + visibleChannels * 25;
+    QTimer::singleShot(0, this, [this]() {
+        const int availableHeight = std::max(210, height() - 80);
+        resizeDocks({annotationTimeline},
+                    {std::min(preferredAnnotationDockHeight, availableHeight)},
+                    Qt::Vertical);
+    });
 
     struct MagnitudeInput {
         std::shared_ptr<SampleSource<std::complex<float>>> source;
@@ -474,6 +486,22 @@ void MainWindow::updateAnnotationTimeline(
         }));
 }
 
+void MainWindow::updateMetadataPanel(
+    const std::vector<std::shared_ptr<InputSource>> &sources, const QStringList &labels)
+{
+    std::vector<MetadataRecording> recordings;
+    bool hasMetadata = false;
+    for (std::size_t index = 0; index < sources.size(); ++index) {
+        const QJsonObject metadata = sources[index]->metadata();
+        hasMetadata = hasMetadata || !metadata.isEmpty();
+        recordings.push_back({labels.value(static_cast<int>(index)), metadata});
+    }
+    metadataPanel->setRecordings(recordings);
+    metadataPanel->toggleViewAction()->setEnabled(hasMetadata);
+    if (!hasMetadata)
+        metadataPanel->hide();
+}
+
 void MainWindow::openFile(QString fileName)
 {
     // Try to parse osmocom_fft filenames and extract the sample rate and center frequency.
@@ -512,6 +540,10 @@ void MainWindow::openFile(QString fileName)
             looseInputs.clear();
             looseInputLabels.clear();
             collection.reset(new SigMFCollection(std::move(loaded)));
+            std::vector<std::shared_ptr<InputSource>> sources;
+            for (const auto &recording : collection->recordings)
+                sources.push_back(recording.source);
+            updateMetadataPanel(sources, channelLabels);
             setSampleRate(collection->sampleRate);
             updateAnnotationTimeline(
                 channels, collection->sampleRate, collection->timelineLength);
@@ -532,6 +564,7 @@ void MainWindow::openFile(QString fileName)
             };
             plots->setChannels(channels);
             dock->setCollectionChannels({});
+            updateMetadataPanel(looseInputs, looseInputLabels);
             setSampleRate(input->rate());
             updateAnnotationTimeline(channels, input->rate(), input->count());
         }
@@ -640,6 +673,7 @@ void MainWindow::openFiles(QStringList fileNames)
         input = loadedInputs.front();
         plots->setChannels(channels);
         dock->setCollectionChannels(labels);
+        updateMetadataPanel(looseInputs, looseInputLabels);
         setSampleRate(commonRate);
         updateAnnotationTimeline(channels, commonRate, timelineLength);
         setWindowTitle(tr("%1: %2 files")
@@ -782,6 +816,7 @@ void MainWindow::addFiles(QStringList fileNames)
         looseInputLabels = candidateLabels;
         input = looseInputs.front();
         collection.reset();
+        updateMetadataPanel(looseInputs, looseInputLabels);
         setSampleRate(commonRate);
         updateAnnotationTimeline(channels, commonRate, timelineLength);
         setWindowTitle(tr("%1: %2 channels")

@@ -284,6 +284,11 @@ int main(int argc, char **argv)
         require(collection.recordings[1].collectionOffset == 32, "wrong collection offset");
         require(collection.recordings[1].label.contains("Channel B | Stream 0X00000101 | ADRV1 lane 2"),
                 "channel label does not contain resolved mapping");
+        const QJsonObject channelBMetadata = collection.recordings[1].source->metadata();
+        require(channelBMetadata.value("global").toObject().value("mc:antenna_role").toString()
+                        == "channel_b"
+                    && channelBMetadata.value("captures").toArray().size() == 2,
+                "recording metadata was not kept for display");
         require(collection.recordings[1].alignedSource->getSamples(0, 1) == nullptr,
                 "samples before channel start must be absent");
         auto sample = collection.recordings[1].alignedSource->getSamples(32, 1);

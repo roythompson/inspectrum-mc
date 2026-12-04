@@ -543,6 +543,19 @@ int main(int argc, char **argv)
         timeline.setAnnotations({}, 1000.0, 1000);
         require(table->isHidden(),
                 "annotation table remained visible after loading an unannotated file");
+        require(timeline.findChild<QPushButton *>("nextAnnotationButton")->isHidden()
+                    && timeline.findChild<QPushButton *>("clearAnnotationFiltersButton")
+                           ->isHidden(),
+                "annotation navigation buttons remained visible with no annotations");
+        timeline.setAnnotations({
+            {100, 100, 0, "Channel A", "calibration", "mc:calibration", "",
+             100e6, 0.0, 0},
+        }, 1000.0, 1000);
+        require(!timeline.findChild<QPushButton *>("nextAnnotationButton")->isHidden()
+                    && !timeline.findChild<QPushButton *>("clearAnnotationFiltersButton")
+                           ->isHidden(),
+                "annotation navigation buttons did not return with annotations");
+        timeline.setAnnotations({}, 1000.0, 1000);
 
         QMainWindow resizeHost;
         resizeHost.resize(900, 700);

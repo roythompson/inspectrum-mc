@@ -24,6 +24,7 @@
 #include <QScrollArea>
 #include <QStringList>
 #include "annotationtimeline.h"
+#include "metadatapanel.h"
 #include "spectrogramcontrols.h"
 #include "plotview.h"
 #include "sigmfcollection.h"
@@ -55,6 +56,7 @@ protected:
 private:
     SpectrogramControls *dock;
     AnnotationTimeline *annotationTimeline;
+    MetadataPanel *metadataPanel;
     PlotView *plots;
     std::shared_ptr<InputSource> input;
     std::vector<std::shared_ptr<InputSource>> looseInputs;
@@ -73,4 +75,6 @@ private:
     void updateAnnotationTimeline(const std::vector<PlotChannel> &channels,
                                   double rate, size_t totalSamples);
     void applyInitialDockSizes();
+    void updateMetadataPanel(const std::vector<std::shared_ptr<InputSource>> &sources,
+                             const QStringList &labels);
 };

@@ -1151,10 +1151,13 @@ void AnnotationTimeline::rebuildTable()
 {
     table->clear();
     // Keep the overview useful for magnitude navigation even when a recording
-    // has no annotations, but do not spend dock space on an empty detail table.
+    // has no annotations, but do not spend dock space on an empty detail table
+    // or its navigation buttons.
     const bool tableWasVisible = table->isVisible();
     const bool tableHasEntries = !allEntries.empty();
     table->setVisible(tableHasEntries);
+    nextAnnotationButton->setVisible(tableHasEntries);
+    clearFiltersButton->setVisible(tableHasEntries);
     if (tableHasEntries && !tableWasVisible) {
         // A hidden QSplitter child retains a zero-sized allocation on some Qt
         // platforms. Restore a useful table share after loading annotations;

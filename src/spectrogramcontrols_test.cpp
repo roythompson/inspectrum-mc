@@ -12,6 +12,8 @@
 #include <QListWidget>
 #include <QMainWindow>
 #include <QScrollArea>
+#include <QToolButton>
+#include <QAction>
 
 #include <iostream>
 #include <stdexcept>
@@ -50,6 +52,32 @@ int main(int argc, char **argv)
         }
         require(controls->width() <= 260,
                 "long channel or hover text prevented narrowing the controls dock");
+
+        auto metadataButton = controls->findChild<QToolButton *>("metadataButton");
+        require(metadataButton != nullptr
+                    && metadataButton->parentWidget() == controls->sampleRate->parentWidget()
+                    && metadataButton->geometry().center().y()
+                        > controls->sampleRate->geometry().top()
+                    && metadataButton->geometry().center().y()
+                        < controls->sampleRate->geometry().bottom()
+                    && metadataButton->geometry().left()
+                        >= controls->sampleRate->geometry().right(),
+                "metadata button was not placed beside the sample rate");
+        require(!metadataButton->isEnabled(),
+                "metadata button was enabled before any metadata was available");
+        QAction metadataAction(QStringLiteral("Metadata"), &window);
+        metadataAction.setCheckable(true);
+        metadataAction.setEnabled(false);
+        controls->setMetadataAction(&metadataAction);
+        require(!metadataButton->isEnabled(),
+                "metadata button was enabled while its panel was unavailable");
+        metadataAction.setEnabled(true);
+        require(metadataButton->isEnabled(),
+                "metadata button did not follow the panel becoming available");
+        metadataButton->click();
+        require(metadataAction.isChecked(),
+                "clicking the metadata button did not open the panel");
+
         auto hoverTime = controls->findChild<QLabel *>("hoverTimeValue");
         auto hoverFrequency = controls->findChild<QLabel *>("hoverFrequencyValue");
         require(hoverTime != nullptr && hoverFrequency != nullptr

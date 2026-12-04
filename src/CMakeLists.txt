@@ -39,6 +39,7 @@ list(APPEND inspectrum_sources
     fft.cpp
     frequencydemod.cpp
     mainwindow.cpp
+    metadatapanel.cpp
     inputsource.cpp
     phasedemod.cpp
     plot.cpp
@@ -165,6 +166,16 @@ else()
 endif()
 add_test(NAME spectrogramcontrols_test COMMAND spectrogramcontrols_test)
 set_tests_properties(spectrogramcontrols_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+add_executable(metadatapanel_test metadatapanel_test.cpp metadatapanel.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(metadatapanel_test Qt6::Core Qt6::Widgets)
+else()
+    target_link_libraries(metadatapanel_test Qt5::Core Qt5::Widgets)
+endif()
+add_test(NAME metadatapanel_test COMMAND metadatapanel_test)
+set_tests_properties(metadatapanel_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(cursors_test cursors_test.cpp cursors.cpp cursor.cpp)

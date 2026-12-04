@@ -12,6 +12,7 @@ On macOS, read **Ctrl** as **Command** in the shortcuts below.
 - [Readouts and frequency axis](#readouts-and-frequency-axis)
 - [Annotations in the spectrogram](#annotations-in-the-spectrogram)
 - [The Annotations panel](#the-annotations-panel)
+- [The Metadata panel](#the-metadata-panel)
 - [Mouse and keyboard reference](#mouse-and-keyboard-reference)
 - [Extension metadata](#extension-metadata)
 
@@ -165,8 +166,9 @@ colored:
 Open or close the panel with **View → Annotations** (`Ctrl+Shift+A`). It sits
 at the bottom of the main window and has two parts: a timeline overview
 and a detail table. Drag the splitter between them to resize, or drag the
-panel's top edge to resize the whole panel. The table stays collapsed for files
-with no annotations.
+panel's top edge to resize the whole panel. The panel opens with every file.
+When the open files have no annotations, it shows only the overview, without
+the table or the **Clear filters** and **Next annotation** buttons.
 
 ### Timeline overview
 
@@ -228,6 +230,23 @@ Right-click a marker or any cell in a table row:
 Filters on different columns combine. They apply to the overview, the table and
 **Next annotation**. **Clear filters** above the overview removes them all.
 
+## The Metadata panel
+
+**View → Metadata** (`Ctrl+Shift+M`), or the **Metadata** button beside
+**Sample rate** in the Controls dock, opens a read-only panel that lists every key
+in each recording's `.sigmf-meta`, including extension keys such as
+`capture_details:gain`. It is available when at least one open file is a SigMF
+recording.
+
+Each recording or channel has a **Global** section and one **Capture** section
+per entry in `captures`, labelled with its `core:sample_start`. Annotations are
+not repeated here; they are in the Annotations panel. Arrays and objects, such
+as `core:extensions`, are collapsed nodes you can expand. A file with no
+`.sigmf-meta` shows **No SigMF metadata**.
+
+To copy a value, select its row and press `Ctrl+C`, or right-click it and
+choose **Copy Value**. Copying an array or object copies it as JSON.
+
 ## Mouse and keyboard reference
 
 | Input | Where | Action |
@@ -235,6 +254,8 @@ Filters on different columns combine. They apply to the overview, the table and
 | `Ctrl+Shift+O` | Anywhere | Add files to the session |
 | `Ctrl+Shift+C` | Anywhere | Show or hide the Controls dock |
 | `Ctrl+Shift+A` | Anywhere | Show or hide the Annotations panel |
+| `Ctrl+Shift+M` | Anywhere | Show or hide the Metadata panel |
+| `Ctrl+C` | Metadata panel | Copy the selected value |
 | Ctrl+drag | Spectrogram | Zoom to the selected time range |
 | Ctrl+click | Spectrogram | Zoom out one step |
 | Double-click | Spectrogram | Fit the whole file |

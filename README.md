@@ -21,6 +21,7 @@ like inspectrum.
  * Extended time zoom-out with per-frequency-bin max-hold decimation
  * Shared Collection pan, zoom, cursors, FFT, power, scale, and annotation controls
  * Per-channel role headers and calibration/invalid/tune/gap event colors
+ * Metadata panel listing every SigMF global and capture key, extensions included
 
 The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
 the features this fork adds.
@@ -142,5 +143,6 @@ features this fork adds:
  * [Time zoom and max-hold](docs/inspectrum-mc-guide.md#time-zoom-and-max-hold)
  * [Readouts and frequency axis](docs/inspectrum-mc-guide.md#readouts-and-frequency-axis)
  * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram) and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
+ * [The Metadata panel](docs/inspectrum-mc-guide.md#the-metadata-panel)
  * [Mouse and keyboard reference](docs/inspectrum-mc-guide.md#mouse-and-keyboard-reference)
  * [Extension metadata](docs/inspectrum-mc-guide.md#extension-metadata) (`mc:` keys and `--sigmf-namespace`)

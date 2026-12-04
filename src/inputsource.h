@@ -24,6 +24,7 @@
 #include <complex>
 #include <vector>
 #include <QFile>
+#include <QJsonObject>
 #include <QString>
 #include "samplesource.h"
 
@@ -56,6 +57,7 @@ private:
     std::unique_ptr<SampleAdapter> sampleAdapter;
     std::string _fmt;
     QString _datatype;
+    QJsonObject _metadata;
     bool _realSignal = false;
     quint64 _collectionOffset = 0;
     std::vector<CaptureFrequency> captureFrequencies;
@@ -77,6 +79,8 @@ public:
     void setSampleRate(double rate);
     void setFormat(std::string fmt);
     QString datatype() const { return _datatype; }
+    // The parsed .sigmf-meta; empty for files without one.
+    QJsonObject metadata() const { return _metadata; }
     quint64 collectionOffset() const { return _collectionOffset; }
     const std::vector<Annotation> &annotationsBeforeRecording() const {
         return collectionAnnotations;

@@ -33,6 +33,7 @@
 #include <QList>
 #include <QListWidget>
 #include <QStringList>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <vector>
@@ -63,6 +64,8 @@ signals:
     void frequencyOverrideChanged(double frequencyHz, bool enabled);
 
 public slots:
+    // The button mirrors this action: its text, enabled state and checked state.
+    void setMetadataAction(QAction *action);
     void timeSelectionChanged(float time);
     void zoomIn();
     void zoomOut();
@@ -113,6 +116,7 @@ private:
 public:
     QPushButton *fileOpenButton;
     QLineEdit *sampleRate;
+    QToolButton *metadataButton;
     QSlider *fftSizeSlider;
     QSlider *zoomLevelSlider;
     QLabel *zoomLevelLabel;

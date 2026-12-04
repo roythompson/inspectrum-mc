@@ -900,11 +900,13 @@ void InputSource::openFile(const char *filename)
     annotationList.clear();
     collectionAnnotations.clear();
     QString metaFilename;
+    _metadata = QJsonObject();
 
     if (suffix == "sigmf-meta" || suffix == "sigmf-data" || suffix == "sigmf-") {
         dataFilename = fileInfo.path() + "/" + fileInfo.completeBaseName() + ".sigmf-data";
         metaFilename = fileInfo.path() + "/" + fileInfo.completeBaseName() + ".sigmf-meta";
         auto metaData = readMetaData(metaFilename);
+        _metadata = metaData;
         QFile datafile(dataFilename);
         if (!datafile.open(QFile::ReadOnly | QIODevice::Text)) {
             auto global = metaData["global"].toObject();

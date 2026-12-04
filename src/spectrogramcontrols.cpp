@@ -20,6 +20,7 @@
  */
 
 #include "spectrogramcontrols.h"
+#include <QAction>
 #include <QDoubleValidator>
 #include <QIntValidator>
 #include <QFileDialog>
@@ -47,7 +48,16 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     auto double_validator = new QDoubleValidator(this);
     double_validator->setBottom(0.0);
     sampleRate->setValidator(double_validator);
-    layout->addRow(new QLabel(tr("Sample rate:")), sampleRate);
+    auto sampleRateWidget = new QWidget(widget);
+    auto sampleRateLayout = new QHBoxLayout(sampleRateWidget);
+    sampleRateLayout->setContentsMargins(0, 0, 0, 0);
+    sampleRateLayout->addWidget(sampleRate, 1);
+    metadataButton = new QToolButton(sampleRateWidget);
+    metadataButton->setObjectName(QStringLiteral("metadataButton"));
+    metadataButton->setText(tr("Metadata"));
+    metadataButton->setEnabled(false);
+    sampleRateLayout->addWidget(metadataButton);
+    layout->addRow(new QLabel(tr("Sample rate:")), sampleRateWidget);
 
     collectionGroupBox = new QGroupBox(tr("Collection channels"), widget);
     collectionGroupBox->setSizePolicy(
@@ -744,4 +754,9 @@ void SpectrogramControls::setHoverPosition(
 void SpectrogramControls::enableAnnotations(bool enabled) {
     // disable annotation comments checkbox when annotations are disabled
     commentsCheckBox->setEnabled(enabled);
+}
+
+void SpectrogramControls::setMetadataAction(QAction *action)
+{
+    metadataButton->setDefaultAction(action);
 }
