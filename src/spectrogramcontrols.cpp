@@ -203,6 +203,13 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     hoverFrequencyLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     hoverFrequencyLabel->setToolTip(tr(
         "Absolute frequency at the spectrogram row under the pointer."));
+    hoverPowerLabel = new QLabel(tr("—"), widget);
+    hoverPowerLabel->setObjectName(QStringLiteral("hoverPowerValue"));
+    hoverPowerLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    hoverPowerLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    hoverPowerLabel->setToolTip(tr(
+        "Power of the spectrogram pixel under the pointer, on the same dB scale "
+        "as Power max and Power min."));
 
     // Keep readouts usable when the Controls dock is narrow. A normal two-
     // column QFormLayout may legally collapse its field column to zero when
@@ -219,6 +226,7 @@ SpectrogramControls::SpectrogramControls(const QString & title, QWidget * parent
     addHoverReadout(tr("Hover time:"), hoverTimeLabel);
     addHoverReadout(tr("Hover UTC:"), hoverUtcTimeLabel);
     addHoverReadout(tr("Hover frequency:"), hoverFrequencyLabel);
+    addHoverReadout(tr("Hover power:"), hoverPowerLabel);
 
     // Time selection settings
     layout->addRow(new QLabel()); // TODO: find a better way to add an empty row?
@@ -731,14 +739,17 @@ void SpectrogramControls::showCollectionChannel(int channel)
 
 void SpectrogramControls::setHoverPosition(
     quint64 sample, double timeSeconds, double frequencyHz, QString utcTime,
-    bool valid)
+    bool valid, double powerDb)
 {
     if (!valid) {
         hoverTimeLabel->setText(tr("—"));
         hoverUtcTimeLabel->setText(tr("—"));
         hoverFrequencyLabel->setText(tr("—"));
+        hoverPowerLabel->setText(tr("—"));
         return;
     }
+    hoverPowerLabel->setText(std::isfinite(powerDb)
+        ? tr("%1 dB").arg(powerDb, 0, 'f', 1) : tr("—"));
 
     hoverTimeLabel->setText(
         tr("%1 s  (sample %2)")

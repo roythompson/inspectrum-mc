@@ -60,8 +60,10 @@ signals:
     void timeSelectionChanged(float time);
     void zoomIn();
     void zoomOut();
+    // powerDb is NaN when the power under the pointer is not known.
     void hoverPositionChanged(quint64 sample, double timeSeconds,
-                              double frequencyHz, QString utcTime, bool valid);
+                              double frequencyHz, QString utcTime, bool valid,
+                              double powerDb);
     void visibleTimeRangeChanged(quint64 sampleStart, quint64 sampleEnd);
     void timeZoomExponentRequested(int exponent);
     void minimumTimeZoomExponentChanged(int exponent, int fitDecimation);

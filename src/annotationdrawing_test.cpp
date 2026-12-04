@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <QApplication>
 #include <QDialogButtonBox>
@@ -38,6 +39,35 @@ public:
     size_t count() override { return 2000000; }
     double rate() override { return 1000.0; }
     float relativeBandwidth() override { return 1.0f; }
+};
+
+// A unit-amplitude tone at +250 Hz. With burstsOnly it sounds only in samples
+// 2560 to 3584 of every 4096, so at 1:4 time decimation of a 1024-point FFT
+// just the last of each column's four FFT lines holds it.
+class ToneSource : public SampleSource<std::complex<float>>
+{
+public:
+    explicit ToneSource(bool burstsOnly) : burstsOnly(burstsOnly) {}
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t length) override
+    {
+        if (start + length > count())
+            return nullptr;
+        std::unique_ptr<std::complex<float>[]> samples(new std::complex<float>[length]());
+        for (size_t index = 0; index < length; ++index) {
+            const size_t sample = start + index;
+            const size_t phase = sample % 4096;
+            if (!burstsOnly || (phase >= 2560 && phase < 3584))
+                samples[index] = std::polar(1.0f, static_cast<float>(
+                    2.0 * M_PI * 250.0 * static_cast<double>(sample % 4) / 1000.0));
+        }
+        return samples;
+    }
+    size_t count() override { return 2000000; }
+    double rate() override { return 1000.0; }
+    float relativeBandwidth() override { return 1.0f; }
+
+private:
+    bool burstsOnly;
 };
 
 struct DrawnBox
@@ -435,6 +465,64 @@ void test_dragging_an_edge_onto_another_channel_resizes_within_its_own()
             "dragging an edge over another channel moved the annotation off its own");
 }
 
+struct HoverPower
+{
+    double frequencyHz = 0.0;
+    double powerDb = 0.0;
+};
+
+// Hovers down one column and returns the loudest power reported, with its frequency.
+HoverPower loudestHoverPower(std::shared_ptr<ToneSource> tone, int timeDecimation)
+{
+    PlotView view(tone);
+    HoverPower reading;
+    double frequencyHz = 0.0;
+    double powerDb = 0.0;
+    bool valid = false;
+    QObject::connect(&view, &PlotView::hoverPositionChanged,
+                     [&](quint64, double, double frequency, QString, bool isValid,
+                         double power) {
+                         frequencyHz = frequency;
+                         powerDb = power;
+                         valid = isValid;
+                     });
+    view.setSampleRate(1000.0);
+    view.resize(900, 700);
+    view.show();
+    view.setFFTAndZoom(1024, 1, timeDecimation);
+    QApplication::processEvents();
+
+    reading.powerDb = -std::numeric_limits<double>::infinity();
+    for (int y = 0; y < view.viewport()->height(); ++y) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(300, y), Qt::NoButton, Qt::NoButton,
+                         Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &move);
+        if (valid && powerDb > reading.powerDb)
+            reading = {frequencyHz, powerDb};
+    }
+    return reading;
+}
+
+void test_hover_power_reads_the_tone_at_its_frequency()
+{
+    const HoverPower loudest = loudestHoverPower(std::make_shared<ToneSource>(false), 1);
+
+    // A unit tone through a Hann window reads 20·log10(0.5) dB in its own bin.
+    require(std::abs(loudest.powerDb - -6.02) < 0.1,
+            "the hover power was not the tone's power");
+    // The row painted with the 250 Hz bin reports its centre, half a 1000/1024 Hz bin higher.
+    require(std::abs(loudest.frequencyHz - (250.0 + 0.5 * 1000.0 / 1024.0)) < 0.1,
+            "the loudest hover power was not on the row painted with the tone's bin");
+}
+
+void test_hover_power_holds_the_loudest_line_of_a_decimated_column()
+{
+    const HoverPower loudest = loudestHoverPower(std::make_shared<ToneSource>(true), 4);
+
+    require(std::abs(loudest.powerDb - -6.02) < 0.1,
+            "the hover power missed a burst the decimated column's pixel shows");
+}
+
 void test_dialog_needs_a_label()
 {
     AnnotationDialog dialog(QStringLiteral("New annotation"), QString(), QString(), nullptr);
@@ -487,6 +575,8 @@ int main(int argc, char **argv)
         test_recorder_annotation_is_not_resizable_or_movable();
         test_dragging_inside_onto_another_channel_moves_the_annotation_there();
         test_dragging_an_edge_onto_another_channel_resizes_within_its_own();
+        test_hover_power_reads_the_tone_at_its_frequency();
+        test_hover_power_holds_the_loudest_line_of_a_decimated_column();
         test_dialog_needs_a_label();
         test_dialog_returns_the_label_and_notes();
     } catch (const std::exception &error) {

@@ -129,6 +129,7 @@ The Controls dock shows readouts for the spectrogram pixel under the pointer:
 | **Hover time** | Time from the start, and the exact sample index. At max-hold levels, the center of the interval the column covers. |
 | **Hover UTC** | Absolute UTC time, calculated from the nearest timestamped SigMF capture or annotation. Unavailable if the file has no UTC timing. |
 | **Hover frequency** | Absolute frequency under the pointer. |
+| **Hover power** | Power in dB of the pixel under the pointer, on the Power max/min scale; with time decimation, the loudest FFT line in that column. Shows "—" past 1:16 decimation. |
 
 When a capture has `core:frequency`, **Tune frequency** shows it and new
 sessions label the frequency axis in absolute RF frequency. The **Absolute

@@ -104,6 +104,9 @@ public:
     void setColorTint(const QColor &color);
     QColor colorTintValue() const { return colorTint; }
     double frequencyAtPixel(int y, size_t sample, bool absolute) const;
+    // The dB the pixel at row y of the column holding sample is coloured by; NaN off
+    // the recorded band, or when a heavily decimated column would be too slow to compute.
+    double powerAtPixel(int y, size_t sample);
     // In the recording's own frame, which the frequency override does not change.
     double recordedFrequencyAtPixel(int y, size_t sample) const {
         return frequencyAtPixel(y, sample, false) + inputSource->centerFrequencyAt(sample);

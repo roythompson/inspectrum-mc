@@ -21,6 +21,7 @@
 #include "plotview.h"
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <fstream>
 #include <QtGlobal>
 #include <QApplication>
@@ -82,7 +83,8 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
     channelHeaderHovered = false;
     channelDragScrollTimer.stop();
     viewport()->unsetCursor();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
     if (mainSampleSource)
         mainSampleSource->unsubscribe(this);
     plots.clear();
@@ -238,7 +240,8 @@ void PlotView::updateHoverPosition(QMouseEvent *event)
     if (!mainSampleSource || mainSampleSource->count() == 0 || !(sampleRate > 0.0)
         || event->pos().x() < 0 || event->pos().x() >= viewport()->width()
         || event->pos().y() < timeRulerHeight()) {
-        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
         return;
     }
 
@@ -257,16 +260,22 @@ void PlotView::updateHoverPosition(QMouseEvent *event)
             * samplesPerColumn() + samplesPerColumn() / 2;
         const size_t sample = firstSample
             + std::min(requestedOffset, lastSample - firstSample);
-        const auto *spectrogram = static_cast<const SpectrogramPlot *>(placement.plot);
+        auto *spectrogram = static_cast<SpectrogramPlot *>(placement.plot);
         const double frequency = spectrogram->frequencyAtPixel(
             event->pos().y() - plotY, sample,
             absoluteFrequencyScaleEnabled);
+        // The column's first sample, not its midpoint, picks the column that is drawn here.
+        const size_t columnSample = firstSample + std::min(
+            static_cast<size_t>(event->pos().x()) * samplesPerColumn(),
+            lastSample - firstSample);
         emit hoverPositionChanged(
             static_cast<quint64>(sample), sample / sampleRate, frequency,
-            spectrogram->utcTimeAt(sample), true);
+            spectrogram->utcTimeAt(sample), true,
+            spectrogram->powerAtPixel(event->pos().y() - plotY, columnSample));
         return;
     }
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
 }
 
 bool PlotView::isPrimaryPlot(const Plot *plot) const
@@ -1329,7 +1338,8 @@ bool PlotView::viewportEvent(QEvent *event) {
     }
 
     if (event->type() == QEvent::Leave) {
-        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
         for (auto&& plot : plots) {
             plot->leaveEvent();
         }
@@ -2003,7 +2013,8 @@ void PlotView::enableFixedFrequencyView(bool enabled)
 {
     fixedFrequencyViewEnabled = enabled;
     updateFixedFrequencyView();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
     viewport()->update();
 }
 
@@ -2053,7 +2064,8 @@ void PlotView::setFrequencyOverride(double frequencyHz, bool enabled)
     for (auto spectrogram : spectrogramPlots)
         spectrogram->setFrequencyOverride(frequencyHz, enabled);
     updateFixedFrequencyView();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false);
+    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
+                                  std::numeric_limits<double>::quiet_NaN());
     viewport()->update();
 }
 

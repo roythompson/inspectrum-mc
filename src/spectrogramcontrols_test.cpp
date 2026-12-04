@@ -16,6 +16,7 @@
 #include <QAction>
 
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 static void require(bool condition, const char *message)
@@ -40,7 +41,7 @@ int main(int argc, char **argv)
         controls->setFrequencyInformation(true, 2400000000.0, true);
         controls->setHoverPosition(
             1230976, 0.020035416667, 2407800000.0,
-            QStringLiteral("2026-08-14T02:32:05.09488523763Z"), true);
+            QStringLiteral("2026-08-14T02:32:05.09488523763Z"), true, -42.26);
         window.show();
         application.processEvents();
         window.resizeDocks({controls}, {240}, Qt::Horizontal);
@@ -86,13 +87,26 @@ int main(int argc, char **argv)
                     && hoverTime->text().contains("0.020035416667")
                     && hoverFrequency->text() == "2407.800000 MHz",
                 "narrow controls collapsed or failed to update hover readouts");
+        auto hoverPower = controls->findChild<QLabel *>("hoverPowerValue");
+        require(hoverPower != nullptr && hoverPower->text() == "-42.3 dB",
+                "the hover power was not shown in dB");
+        controls->setHoverPosition(1230976, 0.020035416667, 2407800000.0, QString(), true,
+                                   std::numeric_limits<double>::quiet_NaN());
+        require(hoverPower->text() == "—",
+                "an unknown hover power was not shown as a dash");
+        controls->setHoverPosition(1230976, 0.020035416667, 2407800000.0, QString(), true,
+                                   -42.26);
+        controls->setHoverPosition(0, 0.0, 0.0, QString(), false,
+                                   std::numeric_limits<double>::quiet_NaN());
+        require(hoverPower->text() == "—",
+                "leaving the spectrogram did not clear the hover power");
         auto absoluteFrequency = controls->findChild<QCheckBox *>(
             "absoluteFrequencyCheckBox");
         require(absoluteFrequency != nullptr,
                 "absolute-frequency control was not available");
         absoluteFrequency->setChecked(false);
         controls->setHoverPosition(1230976, 0.020035416667, 7800000.0,
-                                   QString(), true);
+                                   QString(), true, -42.26);
         require(hoverFrequency->text() == "+7.800000 MHz",
                 "relative hover frequency was not displayed as a signed offset");
 

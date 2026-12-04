@@ -357,6 +357,30 @@ double SpectrogramPlot::frequencyAtPixel(int y, size_t sample,
     return absolute ? centerFrequencyAt(sample) + offset : offset;
 }
 
+double SpectrogramPlot::powerAtPixel(int y, size_t sample)
+{
+    const double unknown = std::numeric_limits<double>::quiet_NaN();
+    const double rate = sampleRate > 0.0 ? sampleRate : inputSource->rate();
+    if (!fft || !(rate > 0.0) || y < 0 || y >= height()
+        || timeDecimation > SpectrogramDecimation::asynchronousThreshold)
+        return unknown;
+
+    // A column max-holds timeDecimation FFT lines starting on a stride boundary.
+    const size_t columnStart = sample - sample % getStride();
+    const double offset = frequencyAtPixel(y, columnStart, false);
+    const int bin = static_cast<int>(std::floor((offset / rate + 0.5) * fftSize));
+    if (bin < 0 || bin >= fftSize)
+        return unknown;
+    std::vector<float> line(fftSize);
+    float power = -std::numeric_limits<float>::infinity();
+    for (int decimationBin = 0; decimationBin < timeDecimation; ++decimationBin) {
+        getLine(line.data(), columnStart
+                + static_cast<size_t>(decimationBin) * getFFTStride());
+        power = std::max(power, line[bin]);
+    }
+    return power;
+}
+
 double SpectrogramPlot::centerFrequencyAt(size_t sample) const
 {
     return frequencyOverrideEnabled

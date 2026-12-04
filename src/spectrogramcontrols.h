@@ -73,7 +73,8 @@ public slots:
     void showCollectionChannel(int channel);
     void setCollectionChannelOrder(const QList<int> &order);
     void setHoverPosition(quint64 sample, double timeSeconds,
-                          double frequencyHz, QString utcTime, bool valid);
+                          double frequencyHz, QString utcTime, bool valid,
+                          double powerDb);
     void setTimeZoomExponent(int exponent);
     void setMinimumTimeZoomExponent(int exponent, int fitDecimation);
     void setFrequencyInformation(bool available, double centerFrequencyHz,
@@ -123,6 +124,7 @@ public:
     QLabel *hoverTimeLabel;
     QLabel *hoverUtcTimeLabel;
     QLabel *hoverFrequencyLabel;
+    QLabel *hoverPowerLabel;
     QSlider *powerMaxSlider;
     QSlider *powerMinSlider;
     QCheckBox *cursorsCheckBox;
