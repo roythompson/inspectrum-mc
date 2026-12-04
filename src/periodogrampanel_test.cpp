@@ -177,6 +177,49 @@ void test_playback_stops_at_the_end_unless_looping()
             "looping playback did not wrap to the start");
 }
 
+void test_time_label_shows_the_hovered_sample_while_paused()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, -250.0, 2000), "A")},
+                      1000.0);
+    auto timeLabel = panel.findChild<QLabel *>("playheadTimeLabel");
+
+    panel.setHoverPosition(3000, 3.0, 0.0, QString(), true);
+
+    require(timeLabel != nullptr && timeLabel->text().contains("3.000000"),
+            "the time label did not follow the hovered sample");
+}
+
+void test_time_label_returns_to_the_playhead_when_hover_leaves()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, -250.0, 2000), "A")},
+                      1000.0);
+    auto timeLabel = panel.findChild<QLabel *>("playheadTimeLabel");
+    panel.seek(500);
+    panel.setHoverPosition(3000, 3.0, 0.0, QString(), true);
+
+    panel.setHoverPosition(0, 0.0, 0.0, QString(), false);
+
+    require(timeLabel != nullptr && timeLabel->text().contains("0.500000"),
+            "the time label did not return to the playhead");
+}
+
+void test_time_label_ignores_hover_during_playback()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, -250.0, 2000), "A")},
+                      1000.0);
+    auto timeLabel = panel.findChild<QLabel *>("playheadTimeLabel");
+    panel.playAction()->trigger();
+    panel.advanceBy(0.5);
+
+    panel.setHoverPosition(3000, 3.0, 0.0, QString(), true);
+
+    require(timeLabel != nullptr && timeLabel->text().contains("0.500000"),
+            "hovering during playback moved the time label off the playhead");
+}
+
 void test_hover_scrubs_only_while_paused()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
@@ -470,6 +513,9 @@ int main(int argc, char **argv)
         test_real_time_playback_moves_one_second_of_samples_per_second();
         test_speed_slows_playback();
         test_playback_stops_at_the_end_unless_looping();
+        test_time_label_shows_the_hovered_sample_while_paused();
+        test_time_label_returns_to_the_playhead_when_hover_leaves();
+        test_time_label_ignores_hover_during_playback();
         test_hover_scrubs_only_while_paused();
         test_max_hold_keeps_the_peak_since_reset();
         test_absolute_frequency_uses_the_centre_or_its_override();

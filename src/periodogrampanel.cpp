@@ -637,8 +637,10 @@ void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString,
 {
     hoverValid = valid;
     hoverSample = sample;
-    if (!clock.isPlaying())
+    if (!clock.isPlaying()) {
         updateTraces(false);
+        updateTimeLabel();
+    }
 }
 
 void PeriodogramPanel::advanceBy(double wallSeconds)
@@ -748,7 +750,8 @@ void PeriodogramPanel::resetMaxHold()
 
 void PeriodogramPanel::updateTimeLabel()
 {
+    const quint64 sample = displayedSample();
     timeLabel->setText(sampleRate > 0.0
-        ? tr("t = %1 s").arg(clock.position() / sampleRate, 0, 'f', 6)
-        : tr("sample %1").arg(clock.position()));
+        ? tr("t = %1 s").arg(sample / sampleRate, 0, 'f', 6)
+        : tr("sample %1").arg(sample));
 }
