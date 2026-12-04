@@ -174,8 +174,12 @@ private:
     void updateChannelLabelRows();
     void updateChannelColorTints();
     void updateFixedFrequencyView();
+    // Overlay the channels by showing the strongest one at each pixel. With
+    // tintByChannel the pixel takes that channel's tint; otherwise it keeps the
+    // channel's own spectrogram colour.
     void paintDominantOverlay(QPainter &painter,
-                              const std::vector<PositionedPlot> &positioned);
+                              const std::vector<PositionedPlot> &positioned,
+                              bool tintByChannel);
     void paintZoomWindow(QPainter &painter);
     bool beginZoomWindow(QMouseEvent *event);
     void updateZoomWindow(QMouseEvent *event);

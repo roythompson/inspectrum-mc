@@ -624,7 +624,8 @@ void PlotView::fitWholeFile()
 }
 
 void PlotView::paintDominantOverlay(
-    QPainter &painter, const std::vector<PositionedPlot> &positioned)
+    QPainter &painter, const std::vector<PositionedPlot> &positioned,
+    bool tintByChannel)
 {
     std::vector<const PositionedPlot *> channels;
     for (const auto &placement : positioned) {
@@ -689,6 +690,13 @@ void PlotView::paintDominantOverlay(
 
             if (strongest == 0) {
                 output[x] = qRgb(0, 0, 0);
+                continue;
+            }
+
+            // Brightness falls steadily with power in the spectrogram
+            // colormap, so the brightest pixel is the strongest channel.
+            if (!tintByChannel) {
+                output[x] = inputs[strongestChannel][x];
                 continue;
             }
 
@@ -1163,22 +1171,22 @@ void PlotView::paintEvent(QPaintEvent *event)
 
     const bool overlay = channelLayout.mode() == CollectionChannelLayout::Mode::Overlay;
     const auto visibleChannels = channelLayout.visibleCount();
-    const bool dominantOverlay = overlay && collectionOverlayColorized
-        && collectionOverlayColorMode == CollectionOverlayColorMode::DominantChannel;
+    const bool rgbMix = overlay && collectionOverlayColorized
+        && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
+    // Every other overlay shows the strongest channel at each pixel. Averaging
+    // the channels would dim frequencies only some channels cover, such as
+    // the edges of a fixed RF span over differently tuned channels.
+    const bool dominantOverlay = overlay && !rgbMix;
     if (dominantOverlay)
-        paintDominantOverlay(painter, positioned);
+        paintDominantOverlay(painter, positioned, collectionOverlayColorized);
     for (const auto &placement : positioned) {
         if (dominantOverlay && placement.primary)
             continue;
         QRect plotRect(0, plotViewportY(placement.y),
                        width(), placement.plot->height());
-        if (overlay && placement.primary && visibleChannels > 0) {
+        if (rgbMix && placement.primary && visibleChannels > 0) {
             painter.save();
-            const bool rgbMix = collectionOverlayColorized
-                && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
-            painter.setCompositionMode(rgbMix ? QPainter::CompositionMode_Screen
-                                              : QPainter::CompositionMode_Plus);
-            painter.setOpacity(rgbMix ? 1.0 : 1.0 / visibleChannels);
+            painter.setCompositionMode(QPainter::CompositionMode_Screen);
             placement.plot->paintMid(painter, plotRect, viewRange);
             painter.restore();
         } else {
@@ -1191,6 +1199,22 @@ void PlotView::paintEvent(QPaintEvent *event)
                        width(), placement.plot->height());
         placement.plot->paintFront(painter, plotRect, viewRange);
     }
+
+    // In the stacked layout, draw a line above every channel but the first so
+    // it is obvious where one channel ends and the next begins.
+    if (channelLayout.mode() == CollectionChannelLayout::Mode::Stacked
+        && visibleChannels > 1) {
+        bool firstChannel = true;
+        for (const auto &placement : positioned) {
+            if (!placement.primary)
+                continue;
+            if (!firstChannel)
+                painter.fillRect(QRect(0, plotViewportY(placement.y) - 1, width(), 3),
+                                 Qt::white);
+            firstChannel = false;
+        }
+    }
+
     if (draggedChannel >= 0 && channelDropBefore >= 0) {
         const QColor dropColor(255, 200, 0);
         for (const auto &placement : positioned) {

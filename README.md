@@ -16,7 +16,7 @@ like inspectrum.
  * Cursors for measuring period, symbol rate and extracting symbols
  * Export of selected time period, filtered samples and demodulated data
  * Sample-aligned SigMF Collection channels with per-channel visibility controls
- * Stacked or equally blended overlay layouts for enabled Collection channels
+ * Stacked or overlay layouts for enabled Collection channels; the overlay shows the strongest channel at each point
  * Drag-to-reorder channels in the stacked layout
  * Extended time zoom-out with per-frequency-bin max-hold decimation
  * Shared Collection pan, zoom, cursors, FFT, power, scale, and annotation controls
