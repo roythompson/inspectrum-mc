@@ -22,8 +22,9 @@ like inspectrum.
  * Shared Collection pan, zoom, cursors, FFT, power, scale, and annotation controls
  * Per-channel role headers and calibration/invalid/tune/gap event colors
  * Metadata panel listing every SigMF global and capture key, extensions included
- * Real-time playback with a live periodogram at a playhead, per channel, with averaging and max hold
- * Draw your own annotations (Shift+drag a box, add a label and notes) and save them into the `.sigmf-meta`
+ * Real-time playback with a live periodogram at a playhead, per channel, with averaging and max hold; while paused, the periodogram and its time follow the pointer over the spectrogram
+ * Hover readouts of time, UTC, frequency and the power in dB of the spectrogram pixel under the pointer
+ * Draw your own annotations (Shift+drag a box, add a label and notes); resize, move, or drag them to another channel, and save them into the `.sigmf-meta` with Ctrl+S
 
 The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
 the features this fork adds.
