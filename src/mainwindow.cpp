@@ -31,6 +31,7 @@
 #include <limits>
 #include <sstream>
 
+#include "annotationdialog.h"
 #include "mainwindow.h"
 #include "timelinemagnitude.h"
 #include "util.h"
@@ -218,6 +219,24 @@ MainWindow::MainWindow()
             });
     connect(plots, &PlotView::annotationActivated,
             annotationTimeline, &AnnotationTimeline::selectAnnotation);
+    connect(plots, &PlotView::annotationDrawn, this, &MainWindow::addDrawnAnnotation);
+    connect(plots, &PlotView::annotationExtentChanged,
+            this, &MainWindow::changeAnnotationExtent);
+    connect(plots, &PlotView::annotationMovedToChannel,
+            this, &MainWindow::moveAnnotationToChannel);
+    // Let the context menu close before a dialog opens or the annotations change.
+    connect(plots, &PlotView::annotationEditRequested,
+            this, [this](int channel, int annotationIndex) {
+                QTimer::singleShot(0, this, [this, channel, annotationIndex]() {
+                    editAnnotation(channel, annotationIndex);
+                });
+            });
+    connect(plots, &PlotView::annotationDeleteRequested,
+            this, [this](int channel, int annotationIndex) {
+                QTimer::singleShot(0, this, [this, channel, annotationIndex]() {
+                    deleteAnnotation(channel, annotationIndex);
+                });
+            });
     connect(annotationTimeline, &AnnotationTimeline::timeActivated,
             plots, &PlotView::centerOnTime);
     connect(annotationTimeline, &AnnotationTimeline::timeRangeActivated,
@@ -282,6 +301,10 @@ MainWindow::MainWindow()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    if (!confirmUnsavedAnnotations()) {
+        event->ignore();
+        return;
+    }
     QMainWindow::closeEvent(event);
     if (event->isAccepted()) {
         // Preserve the user's normal size when closing maximized or fullscreen.
@@ -335,6 +358,13 @@ void MainWindow::setupFileMenu()
     recentFilesMenu = fileMenu->addMenu(tr("Open &Recent"));
     connect(recentFilesMenu, &QMenu::aboutToShow,
             this, &MainWindow::updateRecentFilesMenu);
+
+    fileMenu->addSeparator();
+    saveAnnotationsAction = fileMenu->addAction(tr("&Save Annotations"));
+    saveAnnotationsAction->setObjectName(QStringLiteral("saveAnnotationsAction"));
+    saveAnnotationsAction->setShortcut(QKeySequence::Save);
+    saveAnnotationsAction->setEnabled(false);
+    connect(saveAnnotationsAction, &QAction::triggered, this, [this]() { saveAnnotations(); });
 
     QSettings settings;
     recentFiles = settings.value("RecentFiles").toStringList();
@@ -436,11 +466,10 @@ void MainWindow::addRecentFile(const QString &fileName)
     settings.setValue("RecentFiles", recentFiles);
 }
 
-void MainWindow::updateAnnotationTimeline(
-    const std::vector<PlotChannel> &channels, double rate, size_t totalSamples)
+std::vector<AnnotationTimelineEntry> MainWindow::annotationTimelineEntries(
+    const std::vector<PlotChannel> &channels) const
 {
     std::vector<AnnotationTimelineEntry> entries;
-    bool hasStateIntervals = false;
     for (std::size_t channel = 0; channel < channels.size(); ++channel) {
         if (!channels[channel].source)
             continue;
@@ -450,9 +479,6 @@ void MainWindow::updateAnnotationTimeline(
         for (std::size_t annotationIndex = 0;
              annotationIndex < annotations.size(); ++annotationIndex) {
             const auto &annotation = annotations[annotationIndex];
-            hasStateIntervals = hasStateIntervals
-                || annotation.event == QStringLiteral("data_invalid")
-                || annotation.event == QStringLiteral("calibration");
             const double frequency =
                 (annotation.frequencyRange.minimum + annotation.frequencyRange.maximum) / 2.0;
             entries.push_back({
@@ -470,6 +496,20 @@ void MainWindow::updateAnnotationTimeline(
             });
         }
     }
+    return entries;
+}
+
+void MainWindow::updateAnnotationTimeline(
+    const std::vector<PlotChannel> &channels, double rate, size_t totalSamples)
+{
+    currentChannels = channels;
+    updateSaveAnnotationsAction();
+    std::vector<AnnotationTimelineEntry> entries = annotationTimelineEntries(channels);
+    const bool hasStateIntervals = std::any_of(
+        entries.begin(), entries.end(), [](const AnnotationTimelineEntry &entry) {
+            return entry.event == QStringLiteral("data_invalid")
+                || entry.event == QStringLiteral("calibration");
+        });
     const bool hasAnnotations = !entries.empty();
     const quint64 magnitudeGeneration = annotationTimeline->setAnnotations(
         std::move(entries), rate, static_cast<quint64>(totalSamples));
@@ -561,8 +601,233 @@ void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels
     periodogramPanel->toggleViewAction()->setEnabled(!channels.empty());
 }
 
+std::shared_ptr<InputSource> MainWindow::inputForChannel(int channel) const
+{
+    const auto inputs = loadedInputs();
+    if (channel < 0 || channel >= static_cast<int>(inputs.size()))
+        return nullptr;
+    return inputs[static_cast<std::size_t>(channel)];
+}
+
+quint64 MainWindow::channelOffset(int channel) const
+{
+    if (channel < 0 || channel >= static_cast<int>(currentChannels.size()))
+        return 0;
+    if (auto aligned = std::dynamic_pointer_cast<AlignedSampleSource>(
+            currentChannels[static_cast<std::size_t>(channel)].source))
+        return aligned->collectionOffset();
+    return 0;
+}
+
+std::vector<std::shared_ptr<InputSource>> MainWindow::loadedInputs() const
+{
+    if (!collection)
+        return looseInputs;
+    std::vector<std::shared_ptr<InputSource>> inputs;
+    for (const auto &recording : collection->recordings)
+        inputs.push_back(recording.source);
+    return inputs;
+}
+
+QString MainWindow::annotationDialogTitle(const QString &title, int channel) const
+{
+    if (currentChannels.size() < 2)
+        return title;
+    return title + QStringLiteral(" — ") + currentChannels[static_cast<std::size_t>(channel)].label;
+}
+
+void MainWindow::addDrawnAnnotation(int channel, quint64 sampleStart, quint64 sampleEnd,
+                                    double lowerHz, double upperHz)
+{
+    const auto source = inputForChannel(channel);
+    if (!source || channel >= static_cast<int>(currentChannels.size()))
+        return;
+    if (!source->canSaveAnnotations()) {
+        QMessageBox::information(
+            this, tr("Annotations"),
+            tr("Annotations are saved into the recording's .sigmf-meta file, "
+               "and this recording has none."));
+        return;
+    }
+    const quint64 offset = channelOffset(channel);
+    // A channel's recording can start after, or end before, the collection timeline.
+    const quint64 first = std::max<quint64>(sampleStart, offset);
+    const quint64 last = std::min<quint64>(sampleEnd, offset + source->count());
+    if (last <= first) {
+        QMessageBox::information(this, tr("Annotations"),
+                                 tr("The box is outside this channel's recording."));
+        return;
+    }
+
+    AnnotationDialog dialog(annotationDialogTitle(tr("New Annotation"), channel),
+                            QString(), QString(), this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    source->addManualAnnotation(static_cast<size_t>(first - offset),
+                                static_cast<size_t>(last - first),
+                                lowerHz, upperHz, dialog.label(), dialog.notes());
+    refreshAnnotations();
+}
+
+void MainWindow::editAnnotation(int channel, int annotationIndex)
+{
+    const auto source = inputForChannel(channel);
+    if (!source || channel >= static_cast<int>(currentChannels.size()))
+        return;
+    const auto &shown = currentChannels[static_cast<std::size_t>(channel)].source->annotationList;
+    if (annotationIndex < 0 || annotationIndex >= static_cast<int>(shown.size()))
+        return;
+    const Annotation annotation = shown[static_cast<std::size_t>(annotationIndex)];
+    if (annotation.manualId < 0)
+        return;
+
+    AnnotationDialog dialog(annotationDialogTitle(tr("Edit Annotation"), channel),
+                            annotation.label, annotation.comment, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    source->updateManualAnnotation(annotation.manualId, dialog.label(), dialog.notes());
+    refreshAnnotations();
+}
+
+void MainWindow::deleteAnnotation(int channel, int annotationIndex)
+{
+    const auto source = inputForChannel(channel);
+    if (!source || channel >= static_cast<int>(currentChannels.size()))
+        return;
+    const auto &shown = currentChannels[static_cast<std::size_t>(channel)].source->annotationList;
+    if (annotationIndex < 0 || annotationIndex >= static_cast<int>(shown.size()))
+        return;
+    source->removeManualAnnotation(shown[static_cast<std::size_t>(annotationIndex)].manualId);
+    refreshAnnotations();
+}
+
+void MainWindow::changeAnnotationExtent(int channel, int annotationIndex,
+                                        quint64 sampleStart, quint64 sampleEnd,
+                                        double lowerHz, double upperHz)
+{
+    const auto source = inputForChannel(channel);
+    if (!source || channel >= static_cast<int>(currentChannels.size()))
+        return;
+    const auto &displayed = currentChannels[static_cast<std::size_t>(channel)].source;
+    if (annotationIndex < 0
+        || annotationIndex >= static_cast<int>(displayed->annotationList.size()))
+        return;
+    const quint64 offset = channelOffset(channel);
+    // Keep the annotation within its own recording on a collection timeline.
+    const quint64 first = std::max<quint64>(sampleStart, offset);
+    const quint64 last = std::min<quint64>(sampleEnd, offset + source->count());
+    if (last > first) {
+        source->setManualAnnotationExtent(
+            displayed->annotationList[static_cast<std::size_t>(annotationIndex)].manualId,
+            static_cast<size_t>(first - offset), static_cast<size_t>(last - first),
+            lowerHz, upperHz);
+    }
+    refreshAnnotations();
+}
+
+void MainWindow::moveAnnotationToChannel(int fromChannel, int annotationIndex, int toChannel,
+                                         quint64 sampleStart, quint64 sampleEnd,
+                                         double lowerHz, double upperHz)
+{
+    const auto from = inputForChannel(fromChannel);
+    const auto to = inputForChannel(toChannel);
+    if (!from || !to || fromChannel >= static_cast<int>(currentChannels.size())
+        || toChannel >= static_cast<int>(currentChannels.size()))
+        return;
+    const auto &shown = currentChannels[static_cast<std::size_t>(fromChannel)].source->annotationList;
+    if (annotationIndex < 0 || annotationIndex >= static_cast<int>(shown.size()))
+        return;
+    const Annotation annotation = shown[static_cast<std::size_t>(annotationIndex)];
+    if (annotation.manualId < 0)
+        return;
+    if (!to->canSaveAnnotations()) {
+        QMessageBox::information(
+            this, tr("Annotations"),
+            tr("Annotations are saved into the recording's .sigmf-meta file, "
+               "and the channel it was dropped on has none."));
+        return;
+    }
+    const quint64 offset = channelOffset(toChannel);
+    const quint64 first = std::max<quint64>(sampleStart, offset);
+    const quint64 last = std::min<quint64>(sampleEnd, offset + to->count());
+    if (last <= first) {
+        QMessageBox::information(this, tr("Annotations"),
+                                 tr("The box is outside that channel's recording."));
+        return;
+    }
+    to->addManualAnnotation(static_cast<size_t>(first - offset),
+                            static_cast<size_t>(last - first),
+                            lowerHz, upperHz, annotation.label, annotation.comment);
+    from->removeManualAnnotation(annotation.manualId);
+    refreshAnnotations();
+}
+
+void MainWindow::refreshAnnotations()
+{
+    for (const auto &channel : currentChannels) {
+        if (auto aligned = std::dynamic_pointer_cast<AlignedSampleSource>(channel.source))
+            aligned->refreshAnnotations();
+    }
+    annotationTimeline->replaceAnnotations(annotationTimelineEntries(currentChannels));
+    plots->repaint();
+    updateSaveAnnotationsAction();
+}
+
+bool MainWindow::hasUnsavedAnnotations() const
+{
+    const auto inputs = loadedInputs();
+    return std::any_of(inputs.begin(), inputs.end(),
+                       [](const std::shared_ptr<InputSource> &source) {
+                           return source->hasUnsavedAnnotations();
+                       });
+}
+
+bool MainWindow::saveAnnotations()
+{
+    bool saved = true;
+    try {
+        for (const auto &source : loadedInputs()) {
+            if (source->hasUnsavedAnnotations())
+                source->saveAnnotations();
+        }
+    } catch (const std::exception &error) {
+        QMessageBox::critical(this, tr("Save Annotations"), QString::fromLocal8Bit(error.what()));
+        saved = false;
+    }
+    updateSaveAnnotationsAction();
+    return saved;
+}
+
+bool MainWindow::confirmUnsavedAnnotations()
+{
+    if (!hasUnsavedAnnotations())
+        return true;
+    QMessageBox question(QMessageBox::Warning, tr("Unsaved Annotations"),
+                         tr("Do you want to save the annotations you added or changed?"),
+                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+    question.setInformativeText(tr("If you don't save them, your changes will be lost."));
+    question.setDefaultButton(QMessageBox::Save);
+    switch (question.exec()) {
+    case QMessageBox::Save:
+        return saveAnnotations();
+    case QMessageBox::Discard:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void MainWindow::updateSaveAnnotationsAction()
+{
+    if (saveAnnotationsAction)
+        saveAnnotationsAction->setEnabled(hasUnsavedAnnotations());
+}
+
 void MainWindow::openFile(QString fileName)
 {
+    if (!confirmUnsavedAnnotations())
+        return;
+
     // Try to parse osmocom_fft filenames and extract the sample rate and center frequency.
     // Example file name: "name-f2.411200e+09-s5.000000e+06-t20160807180210.cfile"
     QRegularExpression rx(QRegularExpression::anchoredPattern("(.*)-f(.*)-s(.*)-.*\\.cfile"));
@@ -654,6 +919,8 @@ void MainWindow::openFiles(QStringList fileNames)
         openFile(normalizedFiles.front());
         return;
     }
+    if (!confirmUnsavedAnnotations())
+        return;
 
     try {
         for (const QString &fileName : normalizedFiles) {

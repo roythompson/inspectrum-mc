@@ -54,6 +54,8 @@ public:
     explicit AnnotationTimeline(const QString &title, QWidget *parent = nullptr);
     quint64 setAnnotations(std::vector<AnnotationTimelineEntry> entries,
                            double sampleRate, quint64 totalSamples);
+    // Same recording, changed annotations: keeps filters, sorting and magnitudes.
+    void replaceAnnotations(std::vector<AnnotationTimelineEntry> entries);
     void setMagnitudes(quint64 generation,
                        std::vector<AnnotationTimelineMagnitude> magnitudes);
     void setVisibleRange(quint64 sampleStart, quint64 sampleEnd);

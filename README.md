@@ -23,6 +23,7 @@ like inspectrum.
  * Per-channel role headers and calibration/invalid/tune/gap event colors
  * Metadata panel listing every SigMF global and capture key, extensions included
  * Real-time playback with a live periodogram at a playhead, per channel, with averaging and max hold
+ * Draw your own annotations (Shift+drag a box, add a label and notes) and save them into the `.sigmf-meta`
 
 The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
 the features this fork adds.
@@ -143,7 +144,7 @@ features this fork adds:
  * [Channels and layouts](docs/inspectrum-mc-guide.md#channels-and-layouts)
  * [Time zoom and max-hold](docs/inspectrum-mc-guide.md#time-zoom-and-max-hold)
  * [Readouts and frequency axis](docs/inspectrum-mc-guide.md#readouts-and-frequency-axis)
- * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram) and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
+ * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram), [adding your own](docs/inspectrum-mc-guide.md#adding-your-own-annotations), and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
  * [The Metadata panel](docs/inspectrum-mc-guide.md#the-metadata-panel)
  * [The Periodogram panel](docs/inspectrum-mc-guide.md#the-periodogram-panel)
  * [Mouse and keyboard reference](docs/inspectrum-mc-guide.md#mouse-and-keyboard-reference)

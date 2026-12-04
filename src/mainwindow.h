@@ -69,6 +69,8 @@ private:
     QStringList recentFiles;
     int preferredAnnotationDockHeight = 210;
     bool initialWindowSizeApplied = false;
+    std::vector<PlotChannel> currentChannels;
+    QAction *saveAnnotationsAction = nullptr;
 
     void setupFileMenu();
     void showAddFilesDialog();
@@ -80,4 +82,27 @@ private:
     void updateMetadataPanel(const std::vector<std::shared_ptr<InputSource>> &sources,
                              const QStringList &labels);
     void updatePeriodogramPanel(const std::vector<PlotChannel> &channels, double rate);
+    std::vector<AnnotationTimelineEntry> annotationTimelineEntries(
+        const std::vector<PlotChannel> &channels) const;
+
+    std::shared_ptr<InputSource> inputForChannel(int channel) const;
+    // Where a channel's recording starts on the collection timeline.
+    quint64 channelOffset(int channel) const;
+    std::vector<std::shared_ptr<InputSource>> loadedInputs() const;
+    QString annotationDialogTitle(const QString &title, int channel) const;
+    void addDrawnAnnotation(int channel, quint64 sampleStart, quint64 sampleEnd,
+                            double lowerHz, double upperHz);
+    void editAnnotation(int channel, int annotationIndex);
+    void deleteAnnotation(int channel, int annotationIndex);
+    void changeAnnotationExtent(int channel, int annotationIndex, quint64 sampleStart,
+                                quint64 sampleEnd, double lowerHz, double upperHz);
+    void moveAnnotationToChannel(int fromChannel, int annotationIndex, int toChannel,
+                                 quint64 sampleStart, quint64 sampleEnd,
+                                 double lowerHz, double upperHz);
+    void refreshAnnotations();
+    bool hasUnsavedAnnotations() const;
+    bool saveAnnotations();
+    // Asks whether to save unsaved annotations; false means the user cancelled.
+    bool confirmUnsavedAnnotations();
+    void updateSaveAnnotationsAction();
 };

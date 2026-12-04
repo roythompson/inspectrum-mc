@@ -63,6 +63,11 @@ private:
     std::vector<CaptureFrequency> captureFrequencies;
     std::vector<UtcTimeAnchor> utcTimeAnchors;
     std::vector<Annotation> collectionAnnotations;
+    QString metaFilename;
+    QString collectionFilename;
+    QString collectionBasename;
+    bool annotationsChanged = false;
+    int nextManualId = 0;
 
     QJsonObject readMetaData(const QString &filename);
     bool sampleAtUtcTime(const QString &utcTime, qint64 &sample) const;
@@ -96,6 +101,22 @@ public:
     bool realSignal() {
         return _realSignal;
     };
+
+    // Positions are samples within this recording; frequencies are absolute Hz.
+    // Returns the new annotation's manualId.
+    int addManualAnnotation(size_t sampleStart, size_t sampleCount, double lowerHz,
+                            double upperHz, const QString &label, const QString &comment);
+    bool updateManualAnnotation(int id, const QString &label, const QString &comment);
+    bool removeManualAnnotation(int id);
+    bool setManualAnnotationExtent(int id, size_t sampleStart, size_t sampleCount,
+                                   double lowerHz, double upperHz);
+    bool canSaveAnnotations() const { return !metaFilename.isEmpty(); }
+    bool hasUnsavedAnnotations() const { return annotationsChanged; }
+    // Writes the .sigmf-meta, keeping the original as .sigmf-meta.bak, and
+    // updates the recording's hash in its collection. Throws std::runtime_error.
+    void saveAnnotations();
+    // Set when this recording was opened through a .sigmf-collection.
+    void setCollectionReference(const QString &collectionFilename, const QString &basename);
     float relativeBandwidth() {
         return 1;
     }

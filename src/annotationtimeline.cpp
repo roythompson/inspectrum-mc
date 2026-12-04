@@ -1121,6 +1121,18 @@ quint64 AnnotationTimeline::setAnnotations(
     return ++magnitudeGeneration;
 }
 
+void AnnotationTimeline::replaceAnnotations(std::vector<AnnotationTimelineEntry> newEntries)
+{
+    std::stable_sort(newEntries.begin(), newEntries.end(),
+        [](const AnnotationTimelineEntry &left, const AnnotationTimelineEntry &right) {
+            if (left.sampleStart != right.sampleStart)
+                return left.sampleStart < right.sampleStart;
+            return left.channel < right.channel;
+        });
+    allEntries = std::move(newEntries);
+    rebuildFilteredAnnotations(false);
+}
+
 void AnnotationTimeline::setSampleRate(double newSampleRate)
 {
     if (sampleRate == newSampleRate)

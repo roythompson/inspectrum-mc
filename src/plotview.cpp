@@ -74,6 +74,9 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
     const bool previousColorized = collectionOverlayColorized;
     const auto previousColorMode = collectionOverlayColorMode;
     zoomWindowActive = false;
+    annotationBoxActive = false;
+    annotationResizeActive = false;
+    annotationEdgeCursorShown = false;
     draggedChannel = -1;
     channelDropBefore = -1;
     channelHeaderHovered = false;
@@ -450,6 +453,307 @@ void PlotView::paintZoomWindow(QPainter &painter)
     painter.restore();
 }
 
+bool PlotView::beginAnnotationBox(QMouseEvent *event)
+{
+    if (event->button() != Qt::LeftButton
+        || !(event->modifiers() & Qt::ShiftModifier)
+        || (event->modifiers() & Qt::ControlModifier)
+        || event->pos().y() < timeRulerHeight())
+        return false;
+
+    const auto positioned = positionedPlots();
+    for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+        if (!placement->primary)
+            continue;
+        const QRect plotRect(0, plotViewportY(placement->y),
+                             viewport()->width(), placement->plot->height());
+        if (!plotRect.contains(event->pos()))
+            continue;
+        const auto found = std::find(spectrogramPlots.begin(), spectrogramPlots.end(),
+                                     placement->plot);
+        annotationBoxChannel = static_cast<int>(found - spectrogramPlots.begin());
+        annotationBoxPlotRect = plotRect;
+        annotationBoxStart = event->pos();
+        annotationBoxCurrent = event->pos();
+        annotationBoxActive = true;
+        viewport()->setCursor(Qt::CrossCursor);
+        viewport()->update();
+        return true;
+    }
+    return false;
+}
+
+void PlotView::updateAnnotationBox(QMouseEvent *event)
+{
+    const QRect bounds = visiblePlotRect(annotationBoxPlotRect);
+    annotationBoxCurrent = QPoint(clamp(event->pos().x(), bounds.left(), bounds.right()),
+                                  clamp(event->pos().y(), bounds.top(), bounds.bottom()));
+    viewport()->update();
+}
+
+void PlotView::finishAnnotationBox(QMouseEvent *event)
+{
+    updateAnnotationBox(event);
+    annotationBoxActive = false;
+    viewport()->setCursor(Qt::OpenHandCursor);
+    viewport()->update();
+
+    const QRect box = QRect(annotationBoxStart, annotationBoxCurrent).normalized();
+    if (std::abs(annotationBoxCurrent.x() - annotationBoxStart.x()) < 4
+        && std::abs(annotationBoxCurrent.y() - annotationBoxStart.y()) < 4)
+        return;
+    if (!mainSampleSource || annotationBoxChannel < 0
+        || annotationBoxChannel >= static_cast<int>(spectrogramPlots.size()))
+        return;
+
+    const size_t count = mainSampleSource->count();
+    const int scroll = horizontalScrollBar()->value();
+    const size_t sampleStart = std::min(columnToSample(scroll + box.left()), count);
+    const size_t sampleEnd = std::min(columnToSample(scroll + box.right() + 1), count);
+    if (sampleEnd <= sampleStart)
+        return;
+    const SpectrogramPlot *spectrogram = spectrogramPlots[annotationBoxChannel];
+    const int plotTop = annotationBoxPlotRect.top();
+    const double upperHz = spectrogram->recordedFrequencyAtPixel(box.top() - plotTop, sampleStart);
+    const double lowerHz = spectrogram->recordedFrequencyAtPixel(box.bottom() - plotTop, sampleStart);
+    emit annotationDrawn(annotationBoxChannel, sampleStart, sampleEnd, lowerHz, upperHz);
+}
+
+void PlotView::paintAnnotationBox(QPainter &painter)
+{
+    if (!annotationBoxActive)
+        return;
+    painter.save();
+    painter.setClipRect(visiblePlotRect(annotationBoxPlotRect));
+    const QRect box = QRect(annotationBoxStart, annotationBoxCurrent).normalized();
+    painter.fillRect(box, QColor(255, 255, 255, 40));
+    painter.setPen(QPen(Qt::white, 1, Qt::DashLine));
+    painter.drawRect(box);
+    painter.restore();
+}
+
+PlotView::AnnotationEdgeHit PlotView::annotationEdgeAt(const QPoint &position) const
+{
+    AnnotationEdgeHit hit;
+    if (position.y() < timeRulerHeight())
+        return hit;
+    const auto positioned = positionedPlots();
+    for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+        if (!placement->primary)
+            continue;
+        const QRect plotRect(0, plotViewportY(placement->y),
+                             viewport()->width(), placement->plot->height());
+        if (!plotRect.contains(position))
+            continue;
+        const auto *spectrogram = static_cast<const SpectrogramPlot *>(placement->plot);
+        QRect box;
+        hit.edges = spectrogram->manualAnnotationEdgesAt(
+            position - QPoint(0, plotRect.top()), hit.annotationIndex, box);
+        if (hit.edges == 0)
+            return hit;
+        hit.channel = static_cast<int>(
+            std::find(spectrogramPlots.begin(), spectrogramPlots.end(), spectrogram)
+            - spectrogramPlots.begin());
+        hit.left = box.x();
+        hit.right = box.x() + box.width();
+        hit.top = plotRect.top() + box.y();
+        hit.bottom = plotRect.top() + box.y() + box.height();
+        hit.plotRect = plotRect;
+        return hit;
+    }
+    return hit;
+}
+
+static Qt::CursorShape annotationEdgeCursor(int edges)
+{
+    if (edges == SpectrogramPlot::WholeBox)
+        return Qt::SizeAllCursor;
+    const bool horizontal = edges & (SpectrogramPlot::LeftEdge | SpectrogramPlot::RightEdge);
+    const bool vertical = edges & (SpectrogramPlot::TopEdge | SpectrogramPlot::BottomEdge);
+    if (horizontal && vertical) {
+        const bool mainDiagonal = ((edges & SpectrogramPlot::LeftEdge) != 0)
+            == ((edges & SpectrogramPlot::TopEdge) != 0);
+        return mainDiagonal ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
+    }
+    return horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor;
+}
+
+void PlotView::updateAnnotationEdgeCursor(const QPoint &position)
+{
+    const AnnotationEdgeHit hit = annotationEdgeAt(position);
+    if (hit.edges != 0) {
+        viewport()->setCursor(annotationEdgeCursor(hit.edges));
+        annotationEdgeCursorShown = true;
+    } else if (annotationEdgeCursorShown) {
+        viewport()->setCursor(Qt::OpenHandCursor);
+        annotationEdgeCursorShown = false;
+    }
+}
+
+QRect PlotView::visiblePlotRect(const QRect &plotRect) const
+{
+    const int rulerHeight = timeRulerHeight();
+    return plotRect.intersected(QRect(0, rulerHeight, viewport()->width(),
+                                      viewport()->height() - rulerHeight));
+}
+
+int PlotView::primaryChannelAt(const QPoint &position, QRect &plotRect) const
+{
+    if (position.y() < timeRulerHeight())
+        return -1;
+    const auto positioned = positionedPlots();
+    for (auto placement = positioned.rbegin(); placement != positioned.rend(); ++placement) {
+        if (!placement->primary)
+            continue;
+        const QRect rect(0, plotViewportY(placement->y),
+                         viewport()->width(), placement->plot->height());
+        if (!rect.contains(position))
+            continue;
+        plotRect = rect;
+        return static_cast<int>(
+            std::find(spectrogramPlots.begin(), spectrogramPlots.end(), placement->plot)
+            - spectrogramPlots.begin());
+    }
+    return -1;
+}
+
+void PlotView::updateAnnotationMoveTarget(const QPoint &position)
+{
+    // Overlaid channels share one rect, so staying over the box's own plot keeps its channel.
+    if (visiblePlotRect(annotationResize.plotRect).contains(position)) {
+        annotationMoveChannel = annotationResize.channel;
+        annotationMovePlotRect = annotationResize.plotRect;
+        return;
+    }
+    QRect plotRect;
+    const int channel = primaryChannelAt(position, plotRect);
+    if (channel >= 0) {
+        annotationMoveChannel = channel;
+        annotationMovePlotRect = plotRect;
+    }
+}
+
+const QRect &PlotView::annotationResizeBounds() const
+{
+    return annotationResize.edges == SpectrogramPlot::WholeBox
+        ? annotationMovePlotRect : annotationResize.plotRect;
+}
+
+QRect PlotView::annotationResizeRect() const
+{
+    const QRect bounds = visiblePlotRect(annotationResizeBounds());
+    const int x = clamp(annotationResizeCurrent.x(), 0, viewport()->width());
+    const int y = clamp(annotationResizeCurrent.y(), bounds.top(), bounds.bottom());
+    const int edges = annotationResize.edges;
+    if (edges == SpectrogramPlot::WholeBox) {
+        const QPoint shift(x - annotationResizeStart.x(), y - annotationResizeStart.y());
+        return QRect(QPoint(annotationResize.left, annotationResize.top),
+                     QPoint(annotationResize.right, annotationResize.bottom)).translated(shift);
+    }
+    const int left = edges & SpectrogramPlot::LeftEdge ? x : annotationResize.left;
+    const int right = edges & SpectrogramPlot::RightEdge ? x : annotationResize.right;
+    const int top = edges & SpectrogramPlot::TopEdge ? y : annotationResize.top;
+    const int bottom = edges & SpectrogramPlot::BottomEdge ? y : annotationResize.bottom;
+    return QRect(QPoint(std::min(left, right), std::min(top, bottom)),
+                 QPoint(std::max(left, right), std::max(top, bottom)));
+}
+
+void PlotView::finishAnnotationResize(QMouseEvent *event)
+{
+    annotationResizeCurrent = event->pos();
+    annotationResizeActive = false;
+    viewport()->update();
+    if (annotationResize.channel < 0
+        || annotationResize.channel >= static_cast<int>(spectrogramPlots.size()))
+        return;
+    SpectrogramPlot *spectrogram = spectrogramPlots[annotationResize.channel];
+    const int plotTop = annotationResize.plotRect.top();
+    if ((annotationResizeCurrent - annotationResizeStart).manhattanLength() < 4) {
+        // A click, not a drag: select the annotation as a click always has.
+        QMouseEvent press(QEvent::MouseButtonPress,
+                          QPointF(annotationResizeStart - QPoint(0, plotTop)),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        spectrogram->mouseEvent(QEvent::MouseButtonPress, &press);
+        return;
+    }
+    const auto &annotations = spectrogram->input()->annotationList;
+    if (annotationResize.annotationIndex >= static_cast<int>(annotations.size()))
+        return;
+    const Annotation &annotation = annotations[annotationResize.annotationIndex];
+
+    // Edges that were not dragged keep their exact values rather than a pixel's
+    // worth; dragging an edge past the opposite one turns the box inside out.
+    const int edges = annotationResize.edges;
+    quint64 start = annotation.sampleRange.minimum;
+    quint64 end = annotation.sampleRange.maximum;
+    double lowerHz = annotation.frequencyRange.minimum;
+    double upperHz = annotation.frequencyRange.maximum;
+    if (edges == SpectrogramPlot::WholeBox) {
+        const quint64 duration = end - start;
+        const qint64 shift = static_cast<qint64>(
+            annotationResizeCurrent.x() - annotationResizeStart.x())
+            * static_cast<qint64>(samplesPerColumn());
+        qint64 moved = std::max<qint64>(0, static_cast<qint64>(start) + shift);
+        if (mainSampleSource && mainSampleSource->count() >= duration)
+            moved = std::min<qint64>(moved, mainSampleSource->count() - duration);
+        start = static_cast<quint64>(moved);
+        end = start + duration;
+        if (annotationMoveChannel < 0
+            || annotationMoveChannel >= static_cast<int>(spectrogramPlots.size()))
+            return;
+        const auto rowFrequency = [&](const SpectrogramPlot *plot, const QRect &plotRect, int y) {
+            const QRect bounds = visiblePlotRect(plotRect);
+            return plot->recordedFrequencyAtPixel(
+                clamp(y, bounds.top(), bounds.bottom()) - plotRect.top(),
+                static_cast<size_t>(annotation.sampleRange.minimum));
+        };
+        const double frequencyShift =
+            rowFrequency(spectrogramPlots[annotationMoveChannel], annotationMovePlotRect,
+                         annotationResizeCurrent.y())
+            - rowFrequency(spectrogram, annotationResize.plotRect, annotationResizeStart.y());
+        lowerHz += frequencyShift;
+        upperHz += frequencyShift;
+    }
+    if (edges & (SpectrogramPlot::LeftEdge | SpectrogramPlot::RightEdge)) {
+        const int x = clamp(annotationResizeCurrent.x(), 0, viewport()->width());
+        const quint64 dragged = columnToSample(horizontalScrollBar()->value() + x);
+        const quint64 fixed = (edges & SpectrogramPlot::LeftEdge) ? end : start;
+        start = std::min(dragged, fixed);
+        end = std::max(dragged, fixed);
+    }
+    if (edges & (SpectrogramPlot::TopEdge | SpectrogramPlot::BottomEdge)) {
+        const QRect bounds = visiblePlotRect(annotationResize.plotRect);
+        const int y = clamp(annotationResizeCurrent.y(), bounds.top(), bounds.bottom());
+        const double dragged = spectrogram->recordedFrequencyAtPixel(
+            y - plotTop, static_cast<size_t>(start));
+        const double fixed = (edges & SpectrogramPlot::TopEdge) ? lowerHz : upperHz;
+        lowerHz = std::min(dragged, fixed);
+        upperHz = std::max(dragged, fixed);
+    }
+    if (mainSampleSource)
+        end = std::min<quint64>(end, mainSampleSource->count());
+    if (end <= start)
+        end = start + 1;
+    if (edges == SpectrogramPlot::WholeBox && annotationMoveChannel != annotationResize.channel) {
+        emit annotationMovedToChannel(annotationResize.channel, annotationResize.annotationIndex,
+                                      annotationMoveChannel, start, end, lowerHz, upperHz);
+        return;
+    }
+    emit annotationExtentChanged(annotationResize.channel, annotationResize.annotationIndex,
+                           start, end, lowerHz, upperHz);
+}
+
+void PlotView::paintAnnotationResize(QPainter &painter)
+{
+    if (!annotationResizeActive)
+        return;
+    painter.save();
+    painter.setClipRect(visiblePlotRect(annotationResizeBounds()));
+    painter.setPen(QPen(Qt::white, 1, Qt::DashLine));
+    painter.drawRect(annotationResizeRect());
+    painter.restore();
+}
+
 bool PlotView::isOverPrimarySpectrogram(int viewportY) const
 {
     Plot *plot = plotAt(viewportY);
@@ -730,6 +1034,31 @@ void PlotView::contextMenuEvent(QContextMenuEvent * event)
 
     if (dynamic_cast<SpectrogramPlot *>(selectedPlot)
         && isPrimaryPlot(selectedPlot)) {
+        auto *spectrogram = static_cast<SpectrogramPlot *>(selectedPlot);
+        const int channel = static_cast<int>(
+            std::find(spectrogramPlots.begin(), spectrogramPlots.end(), spectrogram)
+            - spectrogramPlots.begin());
+        int plotY = 0;
+        for (const auto &placement : positionedPlots()) {
+            if (placement.plot == selectedPlot)
+                plotY = plotViewportY(placement.y);
+        }
+        const int annotationIndex = spectrogram->isAnnotationsEnabled()
+            ? spectrogram->annotationAt(QPoint(event->pos().x(), event->pos().y() - plotY))
+            : -1;
+        const auto &annotations = spectrogram->input()->annotationList;
+        if (annotationIndex >= 0 && annotationIndex < static_cast<int>(annotations.size())
+            && annotations[annotationIndex].manualId >= 0) {
+            QAction *edit = menu.addAction(tr("Edit annotation…"));
+            connect(edit, &QAction::triggered, this, [this, channel, annotationIndex]() {
+                emit annotationEditRequested(channel, annotationIndex);
+            });
+            QAction *remove = menu.addAction(tr("Delete annotation"));
+            connect(remove, &QAction::triggered, this, [this, channel, annotationIndex]() {
+                emit annotationDeleteRequested(channel, annotationIndex);
+            });
+            menu.addSeparator();
+        }
         QAction *addFile = menu.addAction(tr("Add file…"));
         connect(addFile, &QAction::triggered,
                 this, &PlotView::addFileRequested);
@@ -925,8 +1254,50 @@ bool PlotView::viewportEvent(QEvent *event) {
             finishZoomWindow(mouseEvent);
             return true;
         }
+        if (event->type() == QEvent::MouseButtonPress
+            && beginAnnotationBox(mouseEvent))
+            return true;
+        if (annotationBoxActive && event->type() == QEvent::MouseMove) {
+            updateAnnotationBox(mouseEvent);
+            return true;
+        }
+        if (annotationBoxActive && event->type() == QEvent::MouseButtonRelease
+            && mouseEvent->button() == Qt::LeftButton) {
+            finishAnnotationBox(mouseEvent);
+            return true;
+        }
+        if (event->type() == QEvent::MouseButtonPress
+            && mouseEvent->button() == Qt::LeftButton
+            && mouseEvent->modifiers() == Qt::NoModifier) {
+            const AnnotationEdgeHit hit = annotationEdgeAt(mouseEvent->pos());
+            if (hit.edges != 0) {
+                annotationResize = hit;
+                annotationResizeStart = mouseEvent->pos();
+                annotationResizeCurrent = mouseEvent->pos();
+                annotationMoveChannel = hit.channel;
+                annotationMovePlotRect = hit.plotRect;
+                annotationResizeActive = true;
+                viewport()->setCursor(annotationEdgeCursor(hit.edges));
+                return true;
+            }
+        }
+        if (annotationResizeActive && event->type() == QEvent::MouseMove) {
+            annotationResizeCurrent = mouseEvent->pos();
+            if (annotationResize.edges == SpectrogramPlot::WholeBox)
+                updateAnnotationMoveTarget(annotationResizeCurrent);
+            viewport()->update();
+            return true;
+        }
+        if (annotationResizeActive && event->type() == QEvent::MouseButtonRelease
+            && mouseEvent->button() == Qt::LeftButton) {
+            finishAnnotationResize(mouseEvent);
+            updateAnnotationEdgeCursor(mouseEvent->pos());
+            return true;
+        }
         if (handleChannelDrag(event->type(), mouseEvent))
             return true;
+        if (event->type() == QEvent::MouseMove && mouseEvent->buttons() == Qt::NoButton)
+            updateAnnotationEdgeCursor(mouseEvent->pos());
 
         if (mouseEvent->pos().y() >= timeRulerHeight()) {
             const auto positioned = positionedPlots();
@@ -1284,6 +1655,8 @@ void PlotView::paintEvent(QPaintEvent *event)
 
     paintPlayhead(painter);
     paintZoomWindow(painter);
+    paintAnnotationBox(painter);
+    paintAnnotationResize(painter);
 
 }
 

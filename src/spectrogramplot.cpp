@@ -836,6 +836,55 @@ QString *SpectrogramPlot::mouseAnnotationComment(const QMouseEvent *event) {
     return nullptr;
 }
 
+int SpectrogramPlot::annotationAt(const QPoint &position)
+{
+    // The selected annotation is painted last, so it wins where markers overlap.
+    for (auto location = visibleAnnotationLocations.rbegin();
+         location != visibleAnnotationLocations.rend(); ++location) {
+        if (location->isInside(position.x(), position.y()))
+            return location->annotationIndex;
+    }
+    return -1;
+}
+
+int SpectrogramPlot::manualAnnotationEdgesAt(const QPoint &position, int &annotationIndex,
+                                             QRect &box) const
+{
+    constexpr int tolerance = 4;
+    if (!sigmfAnnotationsEnabled)
+        return 0;
+    for (auto location = visibleAnnotationLocations.rbegin();
+         location != visibleAnnotationLocations.rend(); ++location) {
+        if (location->annotation.manualId < 0)
+            continue;
+        const QRect &bounds = location->bounds();
+        const int left = bounds.x();
+        const int right = bounds.x() + bounds.width();
+        const int top = bounds.y();
+        const int bottom = bounds.y() + bounds.height();
+        if (position.x() < left - tolerance || position.x() > right + tolerance
+            || position.y() < top - tolerance || position.y() > bottom + tolerance)
+            continue;
+        int edges = 0;
+        const int toLeft = std::abs(position.x() - left);
+        const int toRight = std::abs(position.x() - right);
+        if (std::min(toLeft, toRight) <= tolerance)
+            edges |= toLeft < toRight ? LeftEdge : RightEdge;
+        const int toTop = std::abs(position.y() - top);
+        const int toBottom = std::abs(position.y() - bottom);
+        if (std::min(toTop, toBottom) <= tolerance)
+            edges |= toTop < toBottom ? TopEdge : BottomEdge;
+        if (edges == 0 && bounds.contains(position))
+            edges = WholeBox;
+        if (edges != 0) {
+            annotationIndex = location->annotationIndex;
+            box = bounds;
+            return edges;
+        }
+    }
+    return 0;
+}
+
 void SpectrogramPlot::paintMid(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
 {
     if (!inputSource || inputSource->count() == 0)

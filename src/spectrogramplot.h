@@ -104,6 +104,19 @@ public:
     void setColorTint(const QColor &color);
     QColor colorTintValue() const { return colorTint; }
     double frequencyAtPixel(int y, size_t sample, bool absolute) const;
+    // In the recording's own frame, which the frequency override does not change.
+    double recordedFrequencyAtPixel(int y, size_t sample) const {
+        return frequencyAtPixel(y, sample, false) + inputSource->centerFrequencyAt(sample);
+    }
+    // The annotationList index of the annotation painted at this point, or -1.
+    int annotationAt(const QPoint &position);
+    enum AnnotationEdge { LeftEdge = 1, RightEdge = 2, TopEdge = 4, BottomEdge = 8,
+                          WholeBox = 16 };
+    // The AnnotationEdge flags of an inspectrum-mc annotation's box near position,
+    // WholeBox inside it away from the edges, or 0. Sets that annotation's index
+    // and its painted box, in plot coordinates.
+    int manualAnnotationEdgesAt(const QPoint &position, int &annotationIndex,
+                                QRect &box) const;
     bool isPopulatingAsyncTiles() const { return !pendingPixmapTiles.isEmpty(); }
 
 public slots:
@@ -194,6 +207,7 @@ public:
         const QPoint position(pos_x, pos_y);
         return markerBounds.contains(position) || labelBounds.contains(position);
     }
+    const QRect &bounds() const { return markerBounds; }
 
 private:
     QRect markerBounds;

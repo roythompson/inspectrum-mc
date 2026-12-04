@@ -31,6 +31,7 @@ set(CMAKE_CXX_STANDARD 14)
 list(APPEND inspectrum_sources 
     abstractsamplesource.cpp
     alignedsamplesource.cpp
+    annotationdialog.cpp
     annotationtimeline.cpp
     amplitudedemod.cpp
     cursor.cpp
@@ -141,6 +142,55 @@ else()
     target_link_libraries(sigmfcollection_test Qt5::Core)
 endif()
 add_test(NAME sigmfcollection_test COMMAND sigmfcollection_test)
+
+add_executable(manualannotations_test
+    manualannotations_test.cpp
+    sigmfcollection.cpp
+    alignedsamplesource.cpp
+    inputsource.cpp
+    abstractsamplesource.cpp
+    samplesource.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(manualannotations_test Qt6::Core)
+else()
+    target_link_libraries(manualannotations_test Qt5::Core)
+endif()
+add_test(NAME manualannotations_test COMMAND manualannotations_test)
+
+add_executable(annotationdrawing_test
+    annotationdrawing_test.cpp
+    annotationdialog.cpp
+    abstractsamplesource.cpp
+    amplitudedemod.cpp
+    cursor.cpp
+    cursors.cpp
+    fft.cpp
+    frequencydemod.cpp
+    inputsource.cpp
+    phasedemod.cpp
+    plot.cpp
+    plots.cpp
+    plotview.cpp
+    samplebuffer.cpp
+    samplesource.cpp
+    spectrogramplot.cpp
+    threshold.cpp
+    traceplot.cpp
+    tuner.cpp
+    tunertransform.cpp
+    util.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(annotationdrawing_test Qt6::Core Qt6::Concurrent Qt6::Widgets
+        ${FFTW_LIBRARIES} ${LIQUID_LIBRARIES})
+else()
+    target_link_libraries(annotationdrawing_test Qt5::Core Qt5::Concurrent Qt5::Widgets
+        ${FFTW_LIBRARIES} ${LIQUID_LIBRARIES})
+endif()
+add_test(NAME annotationdrawing_test COMMAND annotationdrawing_test)
+set_tests_properties(annotationdrawing_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(annotationtimeline_test
     annotationtimeline_test.cpp

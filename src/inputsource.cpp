@@ -37,9 +37,18 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStringList>
+
+static const QString manualAnnotationGenerator = QStringLiteral("inspectrum-mc");
+
+static bool isManualAnnotation(const QJsonObject &annotation)
+{
+    return annotation["core:generator"].toString() == manualAnnotationGenerator;
+}
 
 static quint64 jsonUInt(const QJsonObject &object, const QString &key,
                         quint64 defaultValue = 0, bool required = false)
@@ -655,7 +664,9 @@ QJsonObject InputSource::readMetaData(const QString &filename)
                 }
 
                 auto comment = sigmf_annotation["core:comment"].toString();
-                auto event = annotationEvent(sigmf_annotation, label);
+                const bool manual = isManualAnnotation(sigmf_annotation);
+                auto event = manual ? QStringLiteral("manual")
+                                    : annotationEvent(sigmf_annotation, label);
                 QString navigationFixTime;
                 bool collectionPositioned = false;
                 if (event == QStringLiteral("navigation")) {
@@ -782,6 +793,8 @@ QJsonObject InputSource::readMetaData(const QString &filename)
                     sampleRange, frequencyRange, label, comment, event,
                     centerFrequency, utcTime, packetSample,
                     sigmf_annotation[SigMFExtension::key("packet_datetime")].toString());
+                if (manual)
+                    parsedAnnotation.manualId = nextManualId++;
                 if (collectionPositioned)
                     collectionAnnotations.push_back(std::move(parsedAnnotation));
                 else
@@ -899,7 +912,10 @@ void InputSource::openFile(const char *filename)
 
     annotationList.clear();
     collectionAnnotations.clear();
-    QString metaFilename;
+    metaFilename.clear();
+    collectionFilename.clear();
+    collectionBasename.clear();
+    annotationsChanged = false;
     _metadata = QJsonObject();
 
     if (suffix == "sigmf-meta" || suffix == "sigmf-data" || suffix == "sigmf-") {
@@ -1056,4 +1072,168 @@ std::unique_ptr<std::complex<float>[]> InputSource::getSamples(size_t start, siz
 
 void InputSource::setFormat(std::string fmt){
     _fmt = fmt;
+}
+
+int InputSource::addManualAnnotation(size_t sampleStart, size_t sampleCount,
+                                     double lowerHz, double upperHz,
+                                     const QString &label, const QString &comment)
+{
+    Annotation annotation(
+        range_t<size_t>{sampleStart, sampleStart + std::max<size_t>(sampleCount, 1)},
+        range_t<double>{lowerHz, upperHz}, label, comment, QStringLiteral("manual"),
+        centerFrequencyAt(sampleStart));
+    annotation.manualId = nextManualId++;
+    annotationList.push_back(annotation);
+    annotationsChanged = true;
+    return annotation.manualId;
+}
+
+bool InputSource::updateManualAnnotation(int id, const QString &label,
+                                         const QString &comment)
+{
+    for (auto &annotation : annotationList) {
+        if (annotation.manualId != id)
+            continue;
+        annotation.label = label;
+        annotation.comment = comment;
+        annotationsChanged = true;
+        return true;
+    }
+    return false;
+}
+
+bool InputSource::removeManualAnnotation(int id)
+{
+    const auto found = std::find_if(
+        annotationList.begin(), annotationList.end(),
+        [id](const Annotation &annotation) { return annotation.manualId == id; });
+    if (id < 0 || found == annotationList.end())
+        return false;
+    annotationList.erase(found);
+    annotationsChanged = true;
+    return true;
+}
+
+bool InputSource::setManualAnnotationExtent(int id, size_t sampleStart, size_t sampleCount,
+                                            double lowerHz, double upperHz)
+{
+    for (auto &annotation : annotationList) {
+        if (id < 0 || annotation.manualId != id)
+            continue;
+        annotation.sampleRange = {sampleStart, sampleStart + std::max<size_t>(sampleCount, 1)};
+        annotation.packetSample = sampleStart;
+        annotation.frequencyRange = {lowerHz, upperHz};
+        annotation.centerFrequency = centerFrequencyAt(sampleStart);
+        annotationsChanged = true;
+        return true;
+    }
+    return false;
+}
+
+void InputSource::setCollectionReference(const QString &collection,
+                                         const QString &basename)
+{
+    collectionFilename = collection;
+    collectionBasename = basename;
+}
+
+// The first save keeps the file as it was before inspectrum-mc changed it.
+static void writeWithBackup(const QString &filename, const QByteArray &contents)
+{
+    const QString backup = filename + QStringLiteral(".bak");
+    if (!QFile::exists(backup) && !QFile::copy(filename, backup))
+        throw std::runtime_error(
+            QString("Unable to back up %1 before saving").arg(filename).toStdString());
+    QSaveFile file(filename);
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size()
+        || !file.commit())
+        throw std::runtime_error(
+            QString("Unable to save %1: %2").arg(filename, file.errorString()).toStdString());
+}
+
+static void updateCollectionHash(const QString &collectionFilename,
+                                 const QString &basename, const QByteArray &metadata)
+{
+    QFile file(collectionFilename);
+    if (!file.open(QFile::ReadOnly))
+        throw std::runtime_error(
+            QString("Unable to open %1").arg(collectionFilename).toStdString());
+    QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(metadata, QCryptographicHash::Sha512).toHex());
+    QJsonObject collection = root["collection"].toObject();
+    QJsonArray streams = collection["core:streams"].toArray();
+    bool found = false;
+    for (int index = 0; index < streams.size(); ++index) {
+        if (streams[index].isObject()) {
+            QJsonObject stream = streams[index].toObject();
+            if (stream["name"].toString() != basename)
+                continue;
+            stream["hash"] = hash;
+            streams[index] = stream;
+            found = true;
+        } else if (streams[index].isArray()) {
+            QJsonArray stream = streams[index].toArray();
+            if (stream.size() != 2 || stream[0].toString() != basename)
+                continue;
+            stream[1] = hash;
+            streams[index] = stream;
+            found = true;
+        }
+    }
+    if (!found)
+        throw std::runtime_error(
+            QString("%1 does not list %2").arg(collectionFilename, basename).toStdString());
+    collection["core:streams"] = streams;
+    root["collection"] = collection;
+    writeWithBackup(collectionFilename, QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+void InputSource::saveAnnotations()
+{
+    if (metaFilename.isEmpty())
+        throw std::runtime_error("Annotations can be saved only into a SigMF recording");
+
+    std::vector<QJsonObject> annotations;
+    for (const auto &value : _metadata["annotations"].toArray()) {
+        if (!isManualAnnotation(value.toObject()))
+            annotations.push_back(value.toObject());
+    }
+    for (const auto &annotation : annotationList) {
+        if (annotation.manualId < 0)
+            continue;
+        QJsonObject saved{
+            {"core:sample_start",
+             static_cast<qint64>(annotation.sampleRange.minimum + _collectionOffset)},
+            {"core:sample_count",
+             static_cast<qint64>(annotation.sampleRange.maximum - annotation.sampleRange.minimum)},
+            {"core:freq_lower_edge", annotation.frequencyRange.minimum},
+            {"core:freq_upper_edge", annotation.frequencyRange.maximum},
+            {"core:label", annotation.label},
+            {"core:generator", manualAnnotationGenerator},
+        };
+        if (!annotation.comment.isEmpty())
+            saved["core:comment"] = annotation.comment;
+        annotations.push_back(saved);
+    }
+    // SigMF requires annotations in sample_start order.
+    std::stable_sort(annotations.begin(), annotations.end(),
+                     [](const QJsonObject &left, const QJsonObject &right) {
+                         return jsonUInt(left, "core:sample_start")
+                             < jsonUInt(right, "core:sample_start");
+                     });
+
+    QJsonArray sorted;
+    for (const auto &annotation : annotations)
+        sorted.append(annotation);
+    QJsonObject root = _metadata;
+    root["annotations"] = sorted;
+    const QByteArray contents = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    writeWithBackup(metaFilename, contents);
+    if (!collectionFilename.isEmpty())
+        updateCollectionHash(collectionFilename, collectionBasename, contents);
+    _metadata = root;
+    annotationsChanged = false;
 }

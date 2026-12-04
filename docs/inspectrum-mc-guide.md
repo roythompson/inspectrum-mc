@@ -162,6 +162,42 @@ colored:
   spectrogram and the timeline overview. The table, magnitude envelopes and
   navigation stay available.
 
+### Adding your own annotations
+
+**Shift+drag** on a channel's spectrogram to draw a box around a block of
+spectrum. When you let go, a dialog asks for a **Label** (required) and
+**Notes**. The annotation appears at once in the spectrogram, the Annotations
+panel and the timeline overview, with the event `manual`.
+
+- Drag an edge or corner of an annotation you added to resize it, or drag
+  inside it to move it in time and frequency. The pointer changes over these
+  areas. A plain click still selects the annotation.
+- With stacked channels, drag inside an annotation and drop it on another
+  channel to move it there. It keeps its label, notes, duration and bandwidth,
+  and both recordings' annotations then need saving.
+- Right-click an annotation you added for **Edit annotation…** or **Delete
+  annotation**. Annotations that came with the recording can't be changed.
+- Nothing is written until you choose **File → Save Annotations** (`Ctrl+S`).
+  If you close the window or open other files with unsaved annotations,
+  inspectrum-mc asks whether to save them first.
+- Annotations are saved into the recording's `.sigmf-meta` as standard SigMF
+  annotations (`core:sample_start`, `core:sample_count`,
+  `core:freq_lower_edge`, `core:freq_upper_edge`, `core:label`,
+  `core:comment`), in sample order, with `core:generator` set to
+  `inspectrum-mc`. That marker is how inspectrum-mc knows which annotations it
+  may edit when the file is opened again.
+- The first save keeps the original file as `.sigmf-meta.bak`. Later saves
+  leave that backup alone. The file is rewritten as indented JSON, so its
+  layout and key order may change; its content does not.
+- In a collection, each annotation goes into the recording of the channel you
+  drew on, and the recording's `hash` in the `.sigmf-collection` is updated so
+  the collection still opens. The `.sigmf-collection` also gets a `.bak` on
+  its first change.
+- In Overlay, the box goes to one of the visible channels and the dialog's
+  title names it. Switch to Stacked to choose the channel.
+- Files without SigMF metadata (`.cfile`, `.cs16` and the like) can't be
+  annotated, because there is no `.sigmf-meta` to save into.
+
 ## The Annotations panel
 
 Open or close the panel with **View → Annotations** (`Ctrl+Shift+A`). It sits
@@ -309,6 +345,11 @@ raise **Average**, or use **Max hold** to catch it.
 | `Ctrl+Shift+P` | Anywhere | Show or hide the Periodogram panel |
 | `Space` | Anywhere | Play or pause the periodogram playback |
 | Click | Spectrogram | Move the periodogram playhead |
+| Shift+drag | Spectrogram | Draw a box and add an annotation |
+| Drag an edge or corner of your annotation | Spectrogram | Resize it |
+| Drag inside your annotation | Spectrogram | Move it, onto another channel if dropped there |
+| `Ctrl+S` | Anywhere | Save annotations into the `.sigmf-meta` |
+| Right-click your annotation | Spectrogram | **Edit annotation…** or **Delete annotation** |
 | Ctrl+drag | Spectrogram | Zoom to the selected time range |
 | Ctrl+click | Spectrogram | Zoom out one step |
 | Double-click | Spectrogram | Fit the whole file |

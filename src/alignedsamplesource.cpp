@@ -13,6 +13,12 @@ AlignedSampleSource::AlignedSampleSource(std::shared_ptr<InputSource> source,
       _timelineLength(timelineLength)
 {
     frequency = _source->getFrequency();
+    refreshAnnotations();
+}
+
+void AlignedSampleSource::refreshAnnotations()
+{
+    annotationList.clear();
     for (const auto &annotation : _source->annotationList) {
         auto shifted = annotation;
         shifted.sampleRange.minimum += _collectionOffset;

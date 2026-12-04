@@ -41,6 +41,8 @@ public:
     QString utcTime;
     size_t packetSample;
     QString packetUtcTime;
+    // Set on annotations drawn in inspectrum-mc, the only ones it edits; -1 otherwise.
+    int manualId = -1;
 
     Annotation(range_t<size_t> sampleRange, range_t<double>frequencyRange, QString label,
                QString comment, QString event = QString(), double centerFrequency = 0.0,

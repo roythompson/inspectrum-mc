@@ -65,11 +65,33 @@ static void testSampleRateChange()
             "previously filtered annotations did not use the updated rate");
 }
 
+static void testReplacedAnnotationsKeepFilters()
+{
+    AnnotationTimeline timeline("Annotations");
+    timeline.setAnnotations({
+        {1000, 1100, 0, "Channel C", "gap", "interval", "", 0, 0, 0},
+        {3000, 3100, 1, "Other", "gap", "hidden", "", 0, 0, 0},
+    }, 1000.0, 4000);
+    timeline.showOnlyAnnotationChannel("Channel C");
+
+    timeline.replaceAnnotations({
+        {1000, 1100, 0, "Channel C", "gap", "interval", "", 0, 0, 0},
+        {2000, 2100, 0, "Channel C", "manual", "Burst", "", 0, 0, 1},
+        {3000, 3100, 1, "Other", "gap", "hidden", "", 0, 0, 0},
+    });
+
+    auto table = timeline.findChild<QTreeWidget *>();
+    require(timeline.hasActiveFilters() && table->topLevelItemCount() == 2
+                && table->topLevelItem(1)->text(6) == "Burst",
+            "replacing the annotations dropped the filters or the new annotation");
+}
+
 int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
     try {
         testSampleRateChange();
+        testReplacedAnnotationsKeepFilters();
         AnnotationTimeline timeline("Annotations");
         require(timeline.features().testFlag(QDockWidget::DockWidgetClosable)
                     && timeline.features().testFlag(QDockWidget::DockWidgetMovable)

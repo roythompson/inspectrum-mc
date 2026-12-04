@@ -130,6 +130,7 @@ SigMFCollection SigMFCollection::open(const QString &filename)
         // Each recording's adapter validates and decodes its datatype into
         // complex float samples before collection alignment.
         source->openFile(metaFilename.toUtf8().constData());
+        source->setCollectionReference(filename, basename);
         if (source->count() > std::numeric_limits<size_t>::max() - offset)
             throw std::runtime_error("Collection timeline exceeds this platform's addressable sample range");
         calculatedLength = std::max(calculatedLength, offset + source->count());

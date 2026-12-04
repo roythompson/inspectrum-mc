@@ -74,6 +74,20 @@ signals:
     void collectionChannelOrderChanged(const QList<int> &order);
     // A plain click on the spectrogram, at the clicked sample.
     void playheadRequested(quint64 sample);
+    // A Shift+drag box on a channel's spectrogram. Frequencies are in the
+    // channel's own frame (absolute where the recording gives a frequency).
+    void annotationDrawn(int channel, quint64 sampleStart, quint64 sampleEnd,
+                         double lowerHz, double upperHz);
+    // Index into the channel source's annotationList of an annotation drawn in inspectrum-mc.
+    void annotationEditRequested(int channel, int annotationIndex);
+    void annotationDeleteRequested(int channel, int annotationIndex);
+    // The new extent after an edge or corner drag; undragged edges keep their values.
+    void annotationExtentChanged(int channel, int annotationIndex, quint64 sampleStart,
+                           quint64 sampleEnd, double lowerHz, double upperHz);
+    // A box dragged from inside and dropped on another channel; the extent is on the timeline.
+    void annotationMovedToChannel(int fromChannel, int annotationIndex, int toChannel,
+                                  quint64 sampleStart, quint64 sampleEnd,
+                                  double lowerHz, double upperHz);
 
 public slots:
     // While following, the view scrolls to keep the playhead on screen.
@@ -167,6 +181,28 @@ private:
     size_t playheadSample = 0;
     bool playheadClickPending = false;
     QPoint playheadClickStart;
+    bool annotationBoxActive = false;
+    int annotationBoxChannel = -1;
+    // The whole plot, part of which may be scrolled out of the viewport.
+    QRect annotationBoxPlotRect;
+    QPoint annotationBoxStart;
+    QPoint annotationBoxCurrent;
+    struct AnnotationEdgeHit {
+        int edges = 0;
+        int channel = -1;
+        int annotationIndex = -1;
+        // Viewport coordinates; right and bottom are the painted edges themselves.
+        int left = 0, right = 0, top = 0, bottom = 0;
+        QRect plotRect;
+    };
+    bool annotationResizeActive = false;
+    AnnotationEdgeHit annotationResize;
+    QPoint annotationResizeStart;
+    QPoint annotationResizeCurrent;
+    // Where a whole-box move would land: the channel under the pointer, or the last one it was over.
+    int annotationMoveChannel = -1;
+    QRect annotationMovePlotRect;
+    bool annotationEdgeCursorShown = false;
 
     void addPlot(Plot *plot);
     void emitTimeSelection();
@@ -197,6 +233,21 @@ private:
     bool beginZoomWindow(QMouseEvent *event);
     void updateZoomWindow(QMouseEvent *event);
     void finishZoomWindow(QMouseEvent *event);
+    bool beginAnnotationBox(QMouseEvent *event);
+    void updateAnnotationBox(QMouseEvent *event);
+    void finishAnnotationBox(QMouseEvent *event);
+    void paintAnnotationBox(QPainter &painter);
+    AnnotationEdgeHit annotationEdgeAt(const QPoint &position) const;
+    // The part of a plot below the time ruler and inside the viewport.
+    QRect visiblePlotRect(const QRect &plotRect) const;
+    int primaryChannelAt(const QPoint &position, QRect &plotRect) const;
+    void updateAnnotationMoveTarget(const QPoint &position);
+    const QRect &annotationResizeBounds() const;
+    void updateAnnotationEdgeCursor(const QPoint &position);
+    void finishAnnotationResize(QMouseEvent *event);
+    // The box being resized, with the dragged edges at the pointer.
+    QRect annotationResizeRect() const;
+    void paintAnnotationResize(QPainter &painter);
     bool isOverPrimarySpectrogram(int viewportY) const;
     int channelHeaderAt(const QPoint &pos) const;
     int channelDropTargetAt(int viewportY, int *indicatorY) const;

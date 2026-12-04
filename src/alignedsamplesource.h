@@ -40,6 +40,8 @@ public:
     }
     size_t collectionOffset() const { return _collectionOffset; }
     size_t localCount() const { return _source->count(); }
+    // Copies the recording's annotations onto the collection timeline again.
+    void refreshAnnotations();
 
 private:
     std::shared_ptr<InputSource> _source;
