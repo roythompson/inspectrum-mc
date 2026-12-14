@@ -1,0 +1,160 @@
+/*
+ * Copyright (C) 2026, Roy Thompson
+ *
+ * This file is part of inspectrum and is distributed under GPL-3.0-or-later.
+ */
+
+#include "spectrum3doverlay.h"
+
+#include <QPainter>
+#include <algorithm>
+#include <cmath>
+
+namespace {
+
+// How far labels sit outside the surface, in surface units.
+constexpr float labelOffset = 0.06f;
+constexpr int pixelsPerLabel = 110;
+
+class Projector
+{
+public:
+    Projector(const QMatrix4x4 &viewProjection, QSizeF size)
+        : viewProjection(viewProjection), size(size) {}
+
+    // False for a point behind the camera.
+    bool project(QVector3D point, QPointF &pixel) const
+    {
+        const QVector4D clip = viewProjection * QVector4D(point, 1.0f);
+        if (clip.w() <= 1e-6f)
+            return false;
+        pixel = QPointF((clip.x() / clip.w() + 1.0) / 2.0 * size.width(),
+                        (1.0 - clip.y() / clip.w()) / 2.0 * size.height());
+        return true;
+    }
+
+    // Enough labels to fill the axis's length on screen without crowding.
+    int labelCount(QVector3D from, QVector3D to) const
+    {
+        QPointF a;
+        QPointF b;
+        if (!project(from, a) || !project(to, b))
+            return 2;
+        return qBound(2, static_cast<int>(std::hypot(b.x() - a.x(), b.y() - a.y()) / pixelsPerLabel), 8);
+    }
+
+private:
+    QMatrix4x4 viewProjection;
+    QSizeF size;
+};
+
+void drawLabel(QPainter &painter, QPointF centre, const QString &text)
+{
+    const QRectF box(centre.x() - 80, centre.y() - 10, 160, 20);
+    painter.setPen(QColor(0, 0, 0, 200));
+    painter.drawText(box.translated(1, 1), Qt::AlignCenter, text);
+    painter.setPen(QColor(235, 235, 235));
+    painter.drawText(box, Qt::AlignCenter, text);
+}
+
+void drawLine(QPainter &painter, const Projector &projector, QVector3D from, QVector3D to)
+{
+    QPointF a;
+    QPointF b;
+    if (projector.project(from, a) && projector.project(to, b))
+        painter.drawLine(a, b);
+}
+
+}
+
+void paintSpectrumAxes(QPainter &painter, QSizeF size, const QMatrix4x4 &viewProjection,
+                       QVector3D eye, const SpectrumAxesScene &scene)
+{
+    if (!scene.valid)
+        return;
+    const Projector projector(viewProjection, size);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QFont font = painter.font();
+    font.setPointSizeF(std::max(8.0, font.pointSizeF() - 1.0));
+    painter.setFont(font);
+    const QPen axisPen(QColor(235, 235, 235, 170), 1.0);
+
+    // Put each axis on the edge nearest the camera, so the surface doesn't hide it.
+    const float frequencyEdgeZ = eye.z() > 0.5f ? 1.0f : 0.0f;
+    const float frequencyOutward = frequencyEdgeZ > 0.5f ? labelOffset : -labelOffset;
+    const float timeEdgeX = eye.x() < 0.5f ? 0.0f : 1.0f;
+    const float timeOutward = timeEdgeX > 0.5f ? labelOffset : -labelOffset;
+    const float powerX = 1.0f - timeEdgeX;
+    const float powerOutward = powerX > 0.5f ? labelOffset : -labelOffset;
+
+    const SpectrumGridAxes &axes = scene.axes;
+    painter.setPen(axisPen);
+    drawLine(painter, projector, {0, 0, frequencyEdgeZ}, {1, 0, frequencyEdgeZ});
+    drawLine(painter, projector, {timeEdgeX, 0, 0}, {timeEdgeX, 0, 1});
+    drawLine(painter, projector, {powerX, 0, frequencyEdgeZ},
+             {powerX, scene.heightScale, frequencyEdgeZ});
+
+    QPointF pixel;
+    const int frequencyCount = projector.labelCount({0, 0, frequencyEdgeZ}, {1, 0, frequencyEdgeZ});
+    for (const AxisTick &tick : frequencyTicks(axes.lowHz, axes.highHz, scene.signedFrequency, frequencyCount)) {
+        const float x = static_cast<float>(tick.fraction);
+        painter.setPen(axisPen);
+        drawLine(painter, projector, {x, 0, frequencyEdgeZ}, {x, 0, frequencyEdgeZ + frequencyOutward / 3});
+        if (projector.project({x, 0, frequencyEdgeZ + frequencyOutward}, pixel))
+            drawLabel(painter, pixel, tick.text);
+    }
+
+    const int timeCount = projector.labelCount({timeEdgeX, 0, 0}, {timeEdgeX, 0, 1});
+    for (const AxisTick &tick : timeTicks(axes.firstSeconds, axes.lastSeconds, timeCount)) {
+        const float z = static_cast<float>(tick.fraction);
+        painter.setPen(axisPen);
+        drawLine(painter, projector, {timeEdgeX, 0, z}, {timeEdgeX + timeOutward / 3, 0, z});
+        if (projector.project({timeEdgeX + timeOutward * 1.6f, 0, z}, pixel))
+            drawLabel(painter, pixel, tick.text);
+    }
+
+    if (scene.heightScale > 0.0f) {
+        const int powerCount = projector.labelCount({powerX, 0, frequencyEdgeZ},
+                                                    {powerX, scene.heightScale, frequencyEdgeZ});
+        for (const AxisTick &tick : powerTicks(scene.powerMin, scene.powerMax, powerCount)) {
+            const float y = static_cast<float>(tick.fraction) * scene.heightScale;
+            painter.setPen(axisPen);
+            drawLine(painter, projector, {powerX, y, frequencyEdgeZ},
+                     {powerX + powerOutward / 3, y, frequencyEdgeZ});
+            if (projector.project({powerX + powerOutward * 1.6f, y, frequencyEdgeZ}, pixel))
+                drawLabel(painter, pixel, tick.text);
+        }
+    }
+
+    if (scene.hasMarker && projector.project(scene.marker, pixel)) {
+        painter.setPen(QPen(Qt::black, 3.0));
+        painter.drawEllipse(pixel, 5, 5);
+        painter.setPen(QPen(Qt::white, 1.5));
+        painter.drawEllipse(pixel, 5, 5);
+    }
+}
+
+Spectrum3DOverlay::Spectrum3DOverlay(QWidget *parent) : QWidget(parent)
+{
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+}
+
+void Spectrum3DOverlay::setScene(const SpectrumAxesScene &newScene)
+{
+    scene = newScene;
+    update();
+}
+
+void Spectrum3DOverlay::setCamera(const QMatrix4x4 &newViewProjection, QVector3D newEye)
+{
+    viewProjection = newViewProjection;
+    eye = newEye;
+    update();
+}
+
+void Spectrum3DOverlay::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    paintSpectrumAxes(painter, size(), viewProjection, eye, scene);
+}

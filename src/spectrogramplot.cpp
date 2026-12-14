@@ -35,7 +35,9 @@
 #include <cstdlib>
 #include <limits>
 #include <mutex>
+#include "spectrogramcolormap.h"
 #include "spectrogramdecimation.h"
+#include "spectrumline.h"
 #include "util.h"
 
 struct AsyncTileRequest
@@ -79,34 +81,6 @@ static bool asyncRequestIsCurrent(const std::shared_ptr<AsyncSpectrogramState> &
                                   quint64 generation)
 {
     return state->alive.load() && state->generation.load() == generation;
-}
-
-static void calculateAsyncFFTLine(
-    const std::shared_ptr<SampleSource<std::complex<float>>> &source,
-    FFT &fft, const std::vector<float> &window, int fftSize,
-    float *destination, size_t sample)
-{
-    const size_t firstSample = sample > static_cast<size_t>(fftSize / 2)
-        ? sample - fftSize / 2 : 0;
-    auto buffer = source->getSamples(firstSample, fftSize);
-    if (!buffer) {
-        std::fill(destination, destination + fftSize,
-                  -std::numeric_limits<float>::infinity());
-        return;
-    }
-
-    for (int index = 0; index < fftSize; ++index)
-        buffer[index] *= window[index];
-    fft.process(buffer.get(), buffer.get());
-
-    const float invFFTSize = 1.0f / fftSize;
-    const float logMultiplier = 10.0f / log2f(10.0f);
-    for (int index = 0; index < fftSize; ++index) {
-        const int reordered = index ^ (fftSize >> 1);
-        const auto value = buffer[reordered] * invFFTSize;
-        const float power = value.real() * value.real() + value.imag() * value.imag();
-        destination[index] = log2f(power) * logMultiplier;
-    }
 }
 
 static QImage renderTileImage(const float *powers,
@@ -212,11 +186,7 @@ static void runAsyncSpectrogramWorker(
         if (preparedFFTSize != request.key.fftSize) {
             fft.reset(new FFT(request.key.fftSize, FFTW_ESTIMATE));
             preparedFFTSize = request.key.fftSize;
-            window.resize(preparedFFTSize);
-            for (int index = 0; index < preparedFFTSize; ++index) {
-                window[index] = 0.5f * (1.0f
-                    - cos(Tau * index / (preparedFFTSize - 1)));
-            }
+            window = hannWindow(preparedFFTSize);
         }
 
         std::vector<float> maxima(
@@ -237,9 +207,8 @@ static void runAsyncSpectrogramWorker(
                 const size_t sample = request.key.sample
                     + (static_cast<size_t>(x) * request.key.timeDecimation + bin)
                         * baseStride;
-                calculateAsyncFFTLine(
-                    request.source, *fft, window, request.key.fftSize,
-                    line.data(), sample);
+                computeSpectrumLine(*request.source, *fft, window.data(),
+                                    request.key.fftSize, sample, line.data());
                 if (request.fixedFrequencyView
                     && request.fixedFrequencyMaximumHz
                         > request.fixedFrequencyMinimumHz
@@ -389,16 +358,8 @@ double SpectrogramPlot::centerFrequencyAt(size_t sample) const
 
 void SpectrogramPlot::updateColormap()
 {
-    for (int i = 0; i < 256; i++) {
-        const float p = static_cast<float>(i) / 256.0f;
-        if (colorTint.isValid()) {
-            colormap[i] = QColor::fromHsvF(
-                colorTint.hsvHueF(), colorTint.hsvSaturationF(),
-                colorTint.valueF() * (1.0f - p)).rgba();
-        } else {
-            colormap[i] = QColor::fromHsvF(p * 0.83f, 1.0, 1.0 - p).rgba();
-        }
-    }
+    const std::array<QRgb, 256> shared = spectrogramColormap(colorTint);
+    std::copy(shared.begin(), shared.end(), colormap);
 }
 
 void SpectrogramPlot::invalidateEvent()
@@ -1164,39 +1125,8 @@ float* SpectrogramPlot::getFFTTile(size_t tile, int decimation)
 
 void SpectrogramPlot::getLine(float *dest, size_t sample)
 {
-    if (inputSource && fft) {
-        // Make sample be the midpoint of the FFT, unless this takes us
-        // past the beginning of the inputSource (if we remove the
-        // std::max(·, 0), then an ugly red bar appears at the beginning
-        // of the spectrogram with large zooms and FFT sizes).
-        const auto first_sample = std::max(static_cast<ssize_t>(sample) - fftSize / 2,
-                        static_cast<ssize_t>(0));
-        auto buffer = inputSource->getSamples(first_sample, fftSize);
-        if (buffer == nullptr) {
-            auto neg_infinity = -1 * std::numeric_limits<float>::infinity();
-            for (int i = 0; i < fftSize; i++, dest++)
-                *dest = neg_infinity;
-            return;
-        }
-
-        for (int i = 0; i < fftSize; i++) {
-            buffer[i] *= window[i];
-        }
-
-        fft->process(buffer.get(), buffer.get());
-        const float invFFTSize = 1.0f / fftSize;
-        const float logMultiplier = 10.0f / log2f(10.0f);
-        for (int i = 0; i < fftSize; i++) {
-            // Start from the middle of the FFTW array and wrap
-            // to rearrange the data
-            int k = i ^ (fftSize >> 1);
-            auto s = buffer[k] * invFFTSize;
-            float power = s.real() * s.real() + s.imag() * s.imag();
-            float logPower = log2f(power) * logMultiplier;
-            *dest = logPower;
-            dest++;
-        }
-    }
+    if (inputSource && fft)
+        computeSpectrumLine(*inputSource, *fft, window.data(), fftSize, sample, dest);
 }
 
 size_t SpectrogramPlot::getStride()
@@ -1284,10 +1214,7 @@ void SpectrogramPlot::setFFTSize(int size)
     fftSize = size;
     fft.reset(new FFT(fftSize));
 
-    window.reset(new float[fftSize]);
-    for (int i = 0; i < fftSize; i++) {
-        window[i] = 0.5f * (1.0f - cos(Tau * i / (fftSize - 1)));
-    }
+    window = hannWindow(fftSize);
 
     if (inputSource->realSignal()) {
         setHeight(fftSize/2);

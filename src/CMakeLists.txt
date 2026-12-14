@@ -44,6 +44,7 @@ list(APPEND inspectrum_sources
     inputsource.cpp
     periodogram.cpp
     periodogrampanel.cpp
+    axisformat.cpp
     phasedemod.cpp
     plot.cpp
     plots.cpp
@@ -53,6 +54,8 @@ list(APPEND inspectrum_sources
     sigmfcollection.cpp
     spectrogramcontrols.cpp
     spectrogramplot.cpp
+    spectrogramcolormap.cpp
+    spectrumline.cpp
     threshold.cpp
     timelinemagnitude.cpp
     traceplot.cpp
@@ -80,6 +83,21 @@ if (NOT Qt6_FOUND)
 endif()
 find_package(FFTW REQUIRED)
 find_package(Liquid REQUIRED)
+
+# The 3D spectrum renders through Qt RHI (QRhiWidget, Qt 6.7) with build-time shaders.
+option(ENABLE_3D_SPECTRUM "Build the 3D spectrum panel when Qt supports it" ON)
+set(INSPECTRUM_3D_SPECTRUM OFF)
+if (ENABLE_3D_SPECTRUM AND Qt6_FOUND AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
+    find_package(Qt6 COMPONENTS ShaderTools GuiPrivate Test)
+    if (Qt6ShaderTools_FOUND AND TARGET Qt6::GuiPrivate)
+        set(INSPECTRUM_3D_SPECTRUM ON)
+    endif()
+endif()
+if (INSPECTRUM_3D_SPECTRUM)
+    message(STATUS "3D spectrum panel: enabled (Qt ${Qt6_VERSION})")
+else()
+    message(STATUS "3D spectrum panel: disabled (needs Qt 6.7 or newer with Qt Shader Tools)")
+endif()
 
 include_directories(
     ${FFTW_INCLUDES}
@@ -118,6 +136,18 @@ else()
         ${FFTW_LIBRARIES}
         ${LIQUID_LIBRARIES}
     )
+endif()
+
+set(spectrum3d_shader_files shaders/surface.vert shaders/surface.frag)
+if (INSPECTRUM_3D_SPECTRUM)
+    target_compile_definitions(inspectrum PRIVATE INSPECTRUM_3D_SPECTRUM)
+    target_sources(inspectrum PRIVATE spectrum3dpanel.cpp spectrum3dview.cpp spectrum3doverlay.cpp
+        spectrum3daxes.cpp
+        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp)
+    target_link_libraries(inspectrum Qt6::GuiPrivate)
+    qt_add_shaders(inspectrum "spectrum3d_shaders"
+        PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
+        FILES ${spectrum3d_shader_files})
 endif()
 
 set(INSTALL_DEFAULT_BINDIR "bin" CACHE STRING "Appended to CMAKE_INSTALL_PREFIX")
@@ -175,6 +205,8 @@ add_executable(annotationdrawing_test
     samplebuffer.cpp
     samplesource.cpp
     spectrogramplot.cpp
+    spectrogramcolormap.cpp
+    spectrumline.cpp
     threshold.cpp
     traceplot.cpp
     tuner.cpp
@@ -248,7 +280,7 @@ else()
 endif()
 add_test(NAME periodogram_test COMMAND periodogram_test)
 
-add_executable(periodogrampanel_test periodogrampanel_test.cpp periodogrampanel.cpp
+add_executable(periodogrampanel_test periodogrampanel_test.cpp periodogrampanel.cpp axisformat.cpp
     periodogram.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
 if (Qt6_FOUND)
     target_link_libraries(periodogrampanel_test Qt6::Core Qt6::Widgets ${FFTW_LIBRARIES})
@@ -268,3 +300,65 @@ configure_file(
 add_custom_target(uninstall
     ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
 )
+
+add_executable(spectrumline_test spectrumline_test.cpp spectrumline.cpp spectrogramcolormap.cpp
+    fft.cpp samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumline_test Qt6::Core Qt6::Gui ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(spectrumline_test Qt5::Core Qt5::Gui ${FFTW_LIBRARIES})
+endif()
+add_test(NAME spectrumline_test COMMAND spectrumline_test)
+
+add_executable(spectrumgrid_test spectrumgrid_test.cpp spectrumgrid.cpp spectrumline.cpp
+    fft.cpp samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumgrid_test Qt6::Core ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(spectrumgrid_test Qt5::Core ${FFTW_LIBRARIES})
+endif()
+add_test(NAME spectrumgrid_test COMMAND spectrumgrid_test)
+
+add_executable(spectrumcamera_test spectrumcamera_test.cpp spectrumcamera.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumcamera_test Qt6::Gui)
+else()
+    target_link_libraries(spectrumcamera_test Qt5::Gui)
+endif()
+add_test(NAME spectrumcamera_test COMMAND spectrumcamera_test)
+
+if (INSPECTRUM_3D_SPECTRUM)
+    add_executable(spectrumsurfacerenderer_test spectrumsurfacerenderer_test.cpp
+        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrogramcolormap.cpp)
+    target_link_libraries(spectrumsurfacerenderer_test Qt6::Gui Qt6::GuiPrivate)
+    qt_add_shaders(spectrumsurfacerenderer_test "spectrum3d_test_shaders"
+        PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
+        FILES ${spectrum3d_shader_files})
+    add_test(NAME spectrumsurfacerenderer_test COMMAND spectrumsurfacerenderer_test)
+    set_tests_properties(spectrumsurfacerenderer_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" SKIP_RETURN_CODE 77)
+endif()
+
+if (INSPECTRUM_3D_SPECTRUM)
+    add_executable(spectrum3dpanel_test spectrum3dpanel_test.cpp spectrum3dpanel.cpp
+        spectrum3doverlay.cpp spectrum3daxes.cpp axisformat.cpp
+        spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp
+        spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
+    target_link_libraries(spectrum3dpanel_test Qt6::Widgets Qt6::Concurrent Qt6::GuiPrivate
+        Qt6::Test ${FFTW_LIBRARIES})
+    qt_add_shaders(spectrum3dpanel_test "spectrum3d_panel_test_shaders"
+        PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
+        FILES ${spectrum3d_shader_files})
+    add_test(NAME spectrum3dpanel_test COMMAND spectrum3dpanel_test)
+    set_tests_properties(spectrum3dpanel_test PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+add_executable(spectrum3daxes_test spectrum3daxes_test.cpp spectrum3daxes.cpp axisformat.cpp
+    spectrumcamera.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrum3daxes_test Qt6::Gui)
+else()
+    target_link_libraries(spectrum3daxes_test Qt5::Gui)
+endif()
+add_test(NAME spectrum3daxes_test COMMAND spectrum3daxes_test)

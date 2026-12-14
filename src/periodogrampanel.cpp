@@ -5,6 +5,7 @@
  */
 
 #include "periodogrampanel.h"
+#include "axisformat.h"
 #include "collectionchannelcolor.h"
 
 #include <QAction>
@@ -24,40 +25,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-
-namespace {
-
-// 1, 2 or 5 times a power of ten, near span / targetCount.
-double niceStep(double span, int targetCount)
-{
-    const double raw = span / std::max(1, targetCount);
-    const double magnitude = std::pow(10.0, std::floor(std::log10(raw)));
-    for (double multiple : {1.0, 2.0, 5.0}) {
-        if (raw <= multiple * magnitude)
-            return multiple * magnitude;
-    }
-    return 10.0 * magnitude;
-}
-
-QString frequencyText(double hz, double largestHz, double stepHz, bool signedOffset)
-{
-    struct Unit { double scale; const char *name; };
-    const Unit units[] = {{1e9, "GHz"}, {1e6, "MHz"}, {1e3, "kHz"}, {1.0, "Hz"}};
-    Unit unit = units[3];
-    for (const Unit &candidate : units) {
-        if (std::abs(largestHz) >= candidate.scale) {
-            unit = candidate;
-            break;
-        }
-    }
-    const int decimals = std::max(0, static_cast<int>(
-        std::ceil(-std::log10(stepHz / unit.scale) - 1e-9)));
-    const QString number = QString::number(hz / unit.scale, 'f', decimals);
-    const QString sign = signedOffset && hz > 0.0 ? QStringLiteral("+") : QString();
-    return sign + number + QLatin1Char(' ') + QLatin1String(unit.name);
-}
-
-}
 
 std::vector<PeriodogramReading> periodogramReadingsAt(
     const std::vector<PeriodogramTrace> &traces, double frequencyHz)

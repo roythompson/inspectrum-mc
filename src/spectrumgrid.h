@@ -1,0 +1,47 @@
+/*
+ * Copyright (C) 2026, Roy Thompson
+ *
+ * This file is part of inspectrum and is distributed under GPL-3.0-or-later.
+ */
+
+#pragma once
+
+#include <complex>
+#include <cstddef>
+#include <functional>
+#include <vector>
+
+#include "samplesource.h"
+
+struct SpectrumGridRequest
+{
+    size_t firstSample = 0;
+    size_t lastSample = 0;  // one past the last sample
+    int fftSize = 1024;
+    bool realSignal = false;
+    int maxRows = 512;
+    int maxColumns = 1024;
+    int lineBudget = 8192;
+};
+
+// Power in dB over a sample range: row 0 is the earliest, column 0 the lowest
+// frequency. Each cell is the loudest FFT line and bin that fall in it.
+struct SpectrumGrid
+{
+    int rows = 0;
+    int columns = 0;
+    std::vector<float> dB;
+    size_t firstSample = 0;
+    double samplesPerRow = 0.0;
+    int linesPerRow = 0;
+    int binsPerColumn = 1;
+    double lowestOffsetHz = 0.0;
+    double highestOffsetHz = 0.0;
+    // More lines were needed than the budget allows, so rows hold a spread of them.
+    bool sampled = false;
+    bool complete = false;
+};
+
+SpectrumGrid buildSpectrumGrid(SampleSource<std::complex<float>> &source,
+                               const SpectrumGridRequest &request,
+                               const std::function<bool()> &cancelled = {});

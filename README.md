@@ -25,6 +25,7 @@ like inspectrum.
  * Real-time playback with a live periodogram at a playhead, per channel, with averaging and max hold; while paused, the periodogram and its time follow the pointer over the spectrogram
  * Hover readouts of time, UTC, frequency and the power in dB of the spectrogram pixel under the pointer
  * Draw your own annotations (Shift+drag a box, add a label and notes); resize, move, or drag them to another channel, and save them into the `.sigmf-meta` with Ctrl+S
+ * A 3D Spectrum panel that draws the visible window as a GPU-rendered surface (Metal on macOS, OpenGL on Linux) you can orbit and zoom, with frequency, time and dB axes and a hover readout
 
 The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
 the features this fork adds.
@@ -40,6 +41,7 @@ above. These instructions cover Linux and macOS.
 
  * CMake 3.5 or newer and a C++14 compiler
  * Qt 6 or Qt 5 (Core, Concurrent and Widgets)
+ * Optional, for the 3D Spectrum panel: Qt 6.7 or newer with Qt Shader Tools
  * FFTW 3.x, single precision (`fftw3f`)
  * [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) v1.3.0 or newer
  * pkg-config
@@ -52,13 +54,17 @@ Ubuntu or Debian:
 
 For Qt 5, use `qtbase5-dev` instead of `qt6-base-dev`.
 
+For the 3D Spectrum panel, also install `qt6-shadertools-dev` and
+`qt6-base-private-dev`; it needs Qt 6.7 or newer (Debian 13, Ubuntu 25.04 or
+later). With an older Qt, the build leaves the panel out.
+
 macOS with Homebrew:
 
     brew install cmake pkgconf fftw liquid-dsp qt
 
 macOS with MacPorts:
 
-    sudo port install cmake pkgconfig fftw-3-single liquid-dsp qt6-qtbase
+    sudo port install cmake pkgconfig fftw-3-single liquid-dsp qt6-qtbase qt6-qtshadertools
 
 ### Build
 
@@ -148,5 +154,6 @@ features this fork adds:
  * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram), [adding your own](docs/inspectrum-mc-guide.md#adding-your-own-annotations), and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
  * [The Metadata panel](docs/inspectrum-mc-guide.md#the-metadata-panel)
  * [The Periodogram panel](docs/inspectrum-mc-guide.md#the-periodogram-panel)
+ * [The 3D Spectrum panel](docs/inspectrum-mc-guide.md#the-3d-spectrum-panel)
  * [Mouse and keyboard reference](docs/inspectrum-mc-guide.md#mouse-and-keyboard-reference)
  * [Extension metadata](docs/inspectrum-mc-guide.md#extension-metadata) (`mc:` keys and `--sigmf-namespace`)

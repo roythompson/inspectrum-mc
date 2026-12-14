@@ -58,6 +58,8 @@ public:
 
 signals:
     void timeSelectionChanged(float time);
+    // Each channel's spectrogram tint; invalid where it uses the default colours.
+    void channelColorTintsChanged(const QList<QColor> &tints);
     void zoomIn();
     void zoomOut();
     // powerDb is NaN when the power under the pointer is not known.

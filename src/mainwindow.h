@@ -26,6 +26,8 @@
 #include "annotationtimeline.h"
 #include "metadatapanel.h"
 #include "periodogrampanel.h"
+
+class Spectrum3DPanel;
 #include "spectrogramcontrols.h"
 #include "plotview.h"
 #include "sigmfcollection.h"
@@ -59,6 +61,8 @@ private:
     AnnotationTimeline *annotationTimeline;
     MetadataPanel *metadataPanel;
     PeriodogramPanel *periodogramPanel;
+    // Null when the build has no 3D spectrum panel.
+    Spectrum3DPanel *spectrum3DPanel = nullptr;
     PlotView *plots;
     std::shared_ptr<InputSource> input;
     std::vector<std::shared_ptr<InputSource>> looseInputs;

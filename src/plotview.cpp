@@ -357,12 +357,14 @@ void PlotView::updateChannelColorTints()
     const bool colorized = collectionOverlayColorized;
     const bool rgbMix = channelLayout.mode() == CollectionChannelLayout::Mode::Overlay
         && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
+    QList<QColor> tints;
     for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
         const char *color = rgbMix ? collectionRgbChannelColorName(index)
                                    : collectionChannelColorName(index);
-        spectrogramPlots[index]->setColorTint(
-            colorized ? QColor(color) : QColor());
+        tints.append(colorized ? QColor(color) : QColor());
+        spectrogramPlots[index]->setColorTint(tints.last());
     }
+    emit channelColorTintsChanged(tints);
 }
 
 bool PlotView::beginZoomWindow(QMouseEvent *event)

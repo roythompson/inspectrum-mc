@@ -33,6 +33,9 @@
 
 #include "annotationdialog.h"
 #include "mainwindow.h"
+#ifdef INSPECTRUM_3D_SPECTRUM
+#include "spectrum3dpanel.h"
+#endif
 #include "timelinemagnitude.h"
 #include "util.h"
 
@@ -163,6 +166,19 @@ MainWindow::MainWindow()
     periodogramViewAction->setText(tr("Periodogram"));
     periodogramViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
     viewMenu->addAction(periodogramViewAction);
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel = new Spectrum3DPanel(tr("3D Spectrum"), this);
+    addDockWidget(Qt::RightDockWidgetArea, spectrum3DPanel);
+    spectrum3DPanel->setFloating(true);
+    spectrum3DPanel->resize(760, 520);
+    spectrum3DPanel->hide();
+    spectrum3DPanel->toggleViewAction()->setEnabled(false);
+    QAction *spectrum3DViewAction = spectrum3DPanel->toggleViewAction();
+    spectrum3DViewAction->setObjectName(QStringLiteral("spectrum3DViewAction"));
+    spectrum3DViewAction->setText(tr("3D Spectrum"));
+    spectrum3DViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+3")));
+    viewMenu->addAction(spectrum3DViewAction);
+#endif
 
     // Connect dock inputs
     connect(dock, &SpectrogramControls::openFiles, this, &MainWindow::openFiles);
@@ -286,6 +302,28 @@ MainWindow::MainWindow()
             plots, &PlotView::setPlayhead);
     connect(periodogramPanel, &QDockWidget::visibilityChanged,
             plots, &PlotView::setPlayheadVisible);
+
+#ifdef INSPECTRUM_3D_SPECTRUM
+    // The 3D spectrum shows the spectrogram's visible window with its settings.
+    connect(plots, &PlotView::visibleTimeRangeChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setVisibleRange);
+    connect(dock,
+            static_cast<void (SpectrogramControls::*)(int, int, int)>(
+                &SpectrogramControls::fftOrZoomChanged),
+            spectrum3DPanel, [this](int fftSize, int, int) {
+                spectrum3DPanel->setFFTSize(fftSize);
+            });
+    connect(dock->powerMaxSlider, &QSlider::valueChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setPowerMax);
+    connect(dock->powerMinSlider, &QSlider::valueChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setPowerMin);
+    connect(plots, &PlotView::channelColorTintsChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setChannelTints);
+    connect(dock, &SpectrogramControls::absoluteFrequencyScaleChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setAbsoluteFrequency);
+    connect(dock, &SpectrogramControls::frequencyOverrideChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setFrequencyOverride);
+#endif
 
     // Set defaults after making connections so everything is in sync
     dock->setDefaults();
@@ -599,6 +637,14 @@ void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels
         periodogramPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
     }
     periodogramPanel->toggleViewAction()->setEnabled(!channels.empty());
+
+#ifdef INSPECTRUM_3D_SPECTRUM
+    std::vector<Spectrum3DChannel> spectrum3DChannels;
+    for (const auto &channel : channels)
+        spectrum3DChannels.push_back({channel.source, channel.label});
+    spectrum3DPanel->setChannels(spectrum3DChannels);
+    spectrum3DPanel->toggleViewAction()->setEnabled(!channels.empty());
+#endif
 }
 
 std::shared_ptr<InputSource> MainWindow::inputForChannel(int channel) const
