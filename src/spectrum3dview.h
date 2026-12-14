@@ -28,6 +28,8 @@ public:
     void setColormap(const std::array<QRgb, 256> &colormap);
     void setHeightScale(float heightScale);
     void resetCamera();
+    void setChannelLabel(const QString &label);
+    const SpectrumAxesScene &axesScene() const { return scene; }
 
 signals:
     // The cell under the pointer; valid is false when the pointer is off the surface.

@@ -19,6 +19,7 @@ struct SpectrumAxesScene
     bool valid = false;
     SpectrumGridAxes axes;
     bool signedFrequency = false;
+    QString channelLabel;
     int powerMin = -100;
     int powerMax = 0;
     float heightScale = 0.3f;

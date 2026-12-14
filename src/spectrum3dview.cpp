@@ -179,3 +179,9 @@ void Spectrum3DView::clearHover()
         emit hoverChanged(false, 0, 0);
     }
 }
+
+void Spectrum3DView::setChannelLabel(const QString &label)
+{
+    scene.channelLabel = label;
+    overlay->setScene(scene);
+}

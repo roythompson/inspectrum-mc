@@ -224,6 +224,41 @@ add_test(NAME annotationdrawing_test COMMAND annotationdrawing_test)
 set_tests_properties(annotationdrawing_test PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(plotviewcrosshair_test
+    plotviewcrosshair_test.cpp
+    abstractsamplesource.cpp
+    amplitudedemod.cpp
+    cursor.cpp
+    cursors.cpp
+    fft.cpp
+    frequencydemod.cpp
+    inputsource.cpp
+    phasedemod.cpp
+    plot.cpp
+    plots.cpp
+    plotview.cpp
+    samplebuffer.cpp
+    samplesource.cpp
+    spectrogramplot.cpp
+    spectrogramcolormap.cpp
+    spectrumline.cpp
+    threshold.cpp
+    traceplot.cpp
+    tuner.cpp
+    tunertransform.cpp
+    util.cpp
+)
+if (Qt6_FOUND)
+    target_link_libraries(plotviewcrosshair_test Qt6::Core Qt6::Concurrent Qt6::Widgets
+        ${FFTW_LIBRARIES} ${LIQUID_LIBRARIES})
+else()
+    target_link_libraries(plotviewcrosshair_test Qt5::Core Qt5::Concurrent Qt5::Widgets
+        ${FFTW_LIBRARIES} ${LIQUID_LIBRARIES})
+endif()
+add_test(NAME plotviewcrosshair_test COMMAND plotviewcrosshair_test)
+set_tests_properties(plotviewcrosshair_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 add_executable(annotationtimeline_test
     annotationtimeline_test.cpp
     annotationtimeline.cpp

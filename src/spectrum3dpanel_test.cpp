@@ -11,7 +11,9 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QLabel>
+#include <QImage>
 #include <QMainWindow>
+#include <QPainter>
 #include <QSignalSpy>
 #include <cmath>
 #include <functional>
@@ -201,6 +203,65 @@ void test_absolute_frequency_uses_the_override_centre()
             "absolute frequency did not add the override centre");
 }
 
+void test_overlay_names_the_channel_shown()
+{
+    Fixture fixture;
+    hoverLabelOnceBuilt(fixture);
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    require(view->axesScene().channelLabel == "A", "the overlay did not name channel A");
+    auto *channels = fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dChannel"));
+
+    channels->setCurrentIndex(1);
+    waitFor([&] { return !fixture.panel->isBuilding(); });
+    settle(300);
+
+    require(view->axesScene().channelLabel == "B", "the overlay still named channel A after choosing B");
+}
+
+// Whether anything is painted in the top-left corner where the channel label goes.
+bool paintsInTopLeft(const QString &channelLabel)
+{
+    SpectrumAxesScene scene;
+    scene.valid = true;
+    scene.axes = {0.0, 1.0, -500.0, 500.0, 10, 10};
+    scene.channelLabel = channelLabel;
+    QImage image(400, 300, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    SpectrumCamera camera;
+    paintSpectrumAxes(painter, image.size(), camera.viewProjection(400.0f / 300.0f), camera.eye(), scene);
+    painter.end();
+    for (int y = 0; y < 30; ++y)
+        for (int x = 0; x < 120; ++x)
+            if (qAlpha(image.pixel(x, y)) > 0)
+                return true;
+    return false;
+}
+
+void test_channel_label_is_painted_only_when_there_is_one()
+{
+    require(!paintsInTopLeft(QString()), "the top-left corner was painted with no channel label");
+    require(paintsInTopLeft(QStringLiteral("feed0001")), "the channel label was not painted");
+}
+
+void test_hover_reports_the_point_for_the_2d_crosshair()
+{
+    Fixture fixture;
+    hoverLabelOnceBuilt(fixture);
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
+
+    emit view->hoverChanged(true, 0, 768);
+    emit view->hoverChanged(false, 0, 0);
+
+    require(points.size() == 2, "the panel did not report the hovered point and its end");
+    const QList<QVariant> hovered = points.at(0);
+    require(hovered.at(0).toInt() == 0 && hovered.at(1).toULongLong() == 256
+                && std::abs(hovered.at(2).toDouble() - 250.48828125) < 1e-6 && hovered.at(3).toBool(),
+            "the hovered point was not channel 0, sample 256, +250.488 Hz");
+    require(!points.at(1).at(3).toBool(), "leaving the surface did not end the crosshair");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -215,6 +276,9 @@ int main(int argc, char **argv)
         test_hover_reports_the_cell_under_the_pointer();
         test_leaving_the_surface_clears_the_readout();
         test_absolute_frequency_uses_the_override_centre();
+        test_overlay_names_the_channel_shown();
+        test_channel_label_is_painted_only_when_there_is_one();
+        test_hover_reports_the_point_for_the_2d_crosshair();
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

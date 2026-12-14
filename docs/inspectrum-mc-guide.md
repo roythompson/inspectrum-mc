@@ -351,10 +351,11 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
 - Axis labels show frequency along the front edge, time along the side edge
   and a dB scale at the corner. They move to whichever edges face you as you
   orbit. Frequencies are absolute or relative to match the spectrogram's
-  setting, and the frequency override applies.
+  setting, and the frequency override applies. With several channels, the
+  top-left corner names the one shown.
 - Hover over the surface to mark a cell; the line under the surface reads its
   frequency, time and power, the power being the dB the cell's height and
-  color come from.
+  color come from. A crosshair marks the same point in the spectrogram.
 - Drag to orbit, Shift+drag or right-drag to pan, and use the wheel to zoom.
   Double-click or **Reset view** returns to the starting view. **Height** sets
   how far Power max stands above Power min.

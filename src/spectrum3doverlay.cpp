@@ -79,6 +79,18 @@ void paintSpectrumAxes(QPainter &painter, QSizeF size, const QMatrix4x4 &viewPro
     painter.setFont(font);
     const QPen axisPen(QColor(235, 235, 235, 170), 1.0);
 
+    if (!scene.channelLabel.isEmpty()) {
+        QFont bold = font;
+        bold.setBold(true);
+        painter.setFont(bold);
+        const QRectF box(10, 6, size.width() - 20, 22);
+        painter.setPen(QColor(0, 0, 0, 200));
+        painter.drawText(box.translated(1, 1), Qt::AlignLeft | Qt::AlignVCenter, scene.channelLabel);
+        painter.setPen(QColor(235, 235, 235));
+        painter.drawText(box, Qt::AlignLeft | Qt::AlignVCenter, scene.channelLabel);
+        painter.setFont(font);
+    }
+
     // Put each axis on the edge nearest the camera, so the surface doesn't hide it.
     const float frequencyEdgeZ = eye.z() > 0.5f ? 1.0f : 0.0f;
     const float frequencyOutward = frequencyEdgeZ > 0.5f ? labelOffset : -labelOffset;

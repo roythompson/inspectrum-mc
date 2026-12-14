@@ -104,6 +104,8 @@ public:
     void setColorTint(const QColor &color);
     QColor colorTintValue() const { return colorTint; }
     double frequencyAtPixel(int y, size_t sample, bool absolute) const;
+    // The row, possibly fractional or off the plot, that frequencyAtPixel maps to this offset.
+    double pixelAtFrequencyOffset(double offsetHz, size_t sample) const;
     // The dB the pixel at row y of the column holding sample is coloured by; NaN off
     // the recorded band, or when a heavily decimated column would be too slow to compute.
     double powerAtPixel(int y, size_t sample);

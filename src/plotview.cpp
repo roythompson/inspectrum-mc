@@ -1635,6 +1635,7 @@ void PlotView::paintEvent(QPaintEvent *event)
         }
         painter.fillRect(QRect(0, channelDropIndicatorY - 2, width(), 4), dropColor);
     }
+    paintCrosshair(painter, positioned);
     painter.restore();
     if (cursorsEnabled)
         cursors.paintFront(painter, rect, viewRange);
@@ -2109,4 +2110,39 @@ int PlotView::sampleToColumn(size_t sample)
 size_t PlotView::columnToSample(int col)
 {
     return col * samplesPerColumn();
+}
+
+void PlotView::setCrosshair(int channel, quint64 sample, double frequencyOffsetHz, bool visible)
+{
+    crosshairChannel = visible ? channel : -1;
+    crosshairSample = sample;
+    crosshairOffsetHz = frequencyOffsetHz;
+    viewport()->update();
+}
+
+void PlotView::paintCrosshair(QPainter &painter, const std::vector<PositionedPlot> &positioned)
+{
+    if (crosshairChannel < 0 || crosshairChannel >= static_cast<int>(spectrogramPlots.size())
+        || crosshairSample < viewRange.minimum)
+        return;
+    const SpectrogramPlot *spectrogram = spectrogramPlots[crosshairChannel];
+    for (const auto &placement : positioned) {
+        if (!placement.primary || placement.plot != spectrogram)
+            continue;
+        const QRect plotRect(0, plotViewportY(placement.y), width(), placement.plot->height());
+        const double column = std::floor(
+            static_cast<double>(crosshairSample - viewRange.minimum) / samplesPerColumn());
+        const double x = column + 0.5;
+        const double y = plotRect.top() + spectrogram->pixelAtFrequencyOffset(
+            crosshairOffsetHz, crosshairSample) + 0.5;
+        painter.save();
+        painter.setClipRect(plotRect, Qt::IntersectClip);
+        // A dark edge keeps the line visible on the bright end of the colour map.
+        for (const QPen &pen : {QPen(QColor(0, 0, 0, 160), 3.0), QPen(Qt::white, 1.0)}) {
+            painter.setPen(pen);
+            painter.drawLine(QPointF(x, plotRect.top()), QPointF(x, plotRect.bottom()));
+            painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
+        }
+        painter.restore();
+    }
 }

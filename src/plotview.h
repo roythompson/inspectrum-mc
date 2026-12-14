@@ -112,6 +112,8 @@ public slots:
     void setPowerMin(int power);
     void setPowerMax(int power);
     void setCollectionChannelVisible(int channel, bool visible);
+    // A crosshair on one channel, at a sample and a frequency offset from its centre.
+    void setCrosshair(int channel, quint64 sample, double frequencyOffsetHz, bool visible);
     void setCollectionChannelOrder(const QList<int> &order);
     void setCollectionChannelsOverlaid(bool overlay);
     void setCollectionOverlayColorized(bool colorized);
@@ -156,6 +158,9 @@ private:
     int powerMin = -100;
     int powerMax = 0;
     bool cursorsEnabled = false;
+    int crosshairChannel = -1;
+    quint64 crosshairSample = 0;
+    double crosshairOffsetHz = 0.0;
     double sampleRate = 0.0;
     bool timeScaleEnabled = true;
     bool absoluteFrequencyScaleEnabled = false;
@@ -229,6 +234,7 @@ private:
     // Overlay the channels by showing the strongest one at each pixel. With
     // tintByChannel the pixel takes that channel's tint; otherwise it keeps the
     // channel's own spectrogram colour.
+    void paintCrosshair(QPainter &painter, const std::vector<PositionedPlot> &positioned);
     void paintDominantOverlay(QPainter &painter,
                               const std::vector<PositionedPlot> &positioned,
                               bool tintByChannel);

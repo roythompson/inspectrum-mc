@@ -232,14 +232,21 @@ void Spectrum3DPanel::updateAxes()
     }
     shownAxes = spectrumGridAxes(shownGrid, source->rate(), centreHz);
     view->setAxes(shownAxes, !absoluteFrequency);
+    view->setChannelLabel(channels[static_cast<size_t>(shownChannel)].label);
 }
 
 void Spectrum3DPanel::showHover(bool valid, int row, int column)
 {
     if (!valid || row >= shownGrid.rows || column >= shownGrid.columns) {
         hoverLabel->setText(tr("—"));
+        emit hoverPointChanged(shownChannel, 0, 0.0, false);
         return;
     }
     const float dB = shownGrid.dB[static_cast<size_t>(row) * shownGrid.columns + column];
     hoverLabel->setText(spectrumHoverText(shownAxes, row, column, dB, !absoluteFrequency));
+    const quint64 sample = shownGrid.firstSample
+        + static_cast<quint64>((row + 0.5) * shownGrid.samplesPerRow);
+    const double offsetHz = shownGrid.lowestOffsetHz
+        + (column + 0.5) * (shownGrid.highestOffsetHz - shownGrid.lowestOffsetHz) / shownGrid.columns;
+    emit hoverPointChanged(shownChannel, sample, offsetHz, true);
 }

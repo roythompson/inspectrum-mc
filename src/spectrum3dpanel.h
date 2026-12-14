@@ -53,6 +53,8 @@ public slots:
 
 signals:
     void gridRequested(int channel, quint64 firstSample, quint64 lastSample, int fftSize);
+    // The hovered point, for a crosshair in the spectrogram; valid is false when the hover ends.
+    void hoverPointChanged(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
 
 protected:
     void showEvent(QShowEvent *event) override;

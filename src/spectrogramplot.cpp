@@ -326,6 +326,26 @@ double SpectrogramPlot::frequencyAtPixel(int y, size_t sample,
     return absolute ? centerFrequencyAt(sample) + offset : offset;
 }
 
+double SpectrogramPlot::pixelAtFrequencyOffset(double offsetHz, size_t sample) const
+{
+    const double rate = sampleRate > 0.0 ? sampleRate : inputSource->rate();
+    if (!(rate > 0.0) || height() <= 0)
+        return -1.0;
+
+    double position;
+    if (fixedFrequencyViewEnabled
+        && fixedFrequencyMaximumHz > fixedFrequencyMinimumHz) {
+        const double frequency = offsetHz + centerFrequencyAt(sample);
+        position = (fixedFrequencyMaximumHz - frequency)
+            / (fixedFrequencyMaximumHz - fixedFrequencyMinimumHz);
+    } else if (inputSource->realSignal()) {
+        position = 1.0 - 2.0 * offsetHz / rate;
+    } else {
+        position = 0.5 - offsetHz / rate;
+    }
+    return position * height() - 0.5;
+}
+
 double SpectrogramPlot::powerAtPixel(int y, size_t sample)
 {
     const double unknown = std::numeric_limits<double>::quiet_NaN();

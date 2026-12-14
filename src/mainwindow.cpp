@@ -323,6 +323,8 @@ MainWindow::MainWindow()
             spectrum3DPanel, &Spectrum3DPanel::setAbsoluteFrequency);
     connect(dock, &SpectrogramControls::frequencyOverrideChanged,
             spectrum3DPanel, &Spectrum3DPanel::setFrequencyOverride);
+    connect(spectrum3DPanel, &Spectrum3DPanel::hoverPointChanged,
+            plots, &PlotView::setCrosshair);
 #endif
 
     // Set defaults after making connections so everything is in sync
