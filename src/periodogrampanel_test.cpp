@@ -141,6 +141,27 @@ void test_real_time_playback_moves_one_second_of_samples_per_second()
             "the playhead time was not shown");
 }
 
+void test_pausing_reports_the_playhead_as_stopped()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
+                      1000.0);
+    panel.playAction()->trigger();
+    panel.advanceBy(0.5);
+    quint64 reported = 0;
+    bool reportedPlaying = true;
+    QObject::connect(&panel, &PeriodogramPanel::playheadMoved,
+                     [&](quint64 sample, bool playing) {
+                         reported = sample;
+                         reportedPlaying = playing;
+                     });
+
+    panel.playAction()->trigger();
+
+    require(!reportedPlaying && reported == 500,
+            "pausing did not report the playhead as stopped where it paused");
+}
+
 void test_speed_slows_playback()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
@@ -155,6 +176,52 @@ void test_speed_slows_playback()
     panel.advanceBy(1.0);
 
     require(panel.position() == 10, "0.01x playback did not move 10 samples in a second");
+}
+
+void test_speed_set_from_elsewhere_drives_playback()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
+                      1000.0);
+
+    panel.setSpeed(0.1);
+    panel.playAction()->trigger();
+    panel.advanceBy(1.0);
+
+    require(panel.findChild<QComboBox *>("playbackSpeedComboBox")->currentText() == "0.1×",
+            "a speed set from elsewhere was not shown");
+    require(panel.position() == 100, "0.1x set from elsewhere did not move 100 samples in a second");
+}
+
+void test_choosing_a_speed_or_loop_is_reported()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    double reportedSpeed = 0.0;
+    bool reportedLooping = false;
+    QObject::connect(&panel, &PeriodogramPanel::speedChanged, [&](double speed) { reportedSpeed = speed; });
+    QObject::connect(&panel, &PeriodogramPanel::loopingChanged, [&](bool looping) { reportedLooping = looping; });
+    auto speed = panel.findChild<QComboBox *>("playbackSpeedComboBox");
+
+    speed->setCurrentIndex(speed->findText("0.01×"));
+    panel.findChild<QCheckBox *>("loopCheckBox")->setChecked(true);
+
+    require(reportedSpeed == 0.01, "choosing a speed was not reported");
+    require(reportedLooping, "turning Loop on was not reported");
+}
+
+void test_looping_set_from_elsewhere_wraps_playback()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(1000, 250.0, 250.0, 1000), "A")},
+                      1000.0);
+
+    panel.setLooping(true);
+    panel.playAction()->trigger();
+    panel.advanceBy(1.25);
+
+    require(panel.findChild<QCheckBox *>("loopCheckBox")->isChecked(), "looping set from elsewhere was not shown");
+    require(panel.playAction()->isChecked() && panel.position() == 250,
+            "looping set from elsewhere did not wrap to the start");
 }
 
 void test_playback_stops_at_the_end_unless_looping()
@@ -511,8 +578,12 @@ int main(int argc, char **argv)
         test_each_channel_shows_its_own_spectrum();
         test_hidden_channels_have_no_trace();
         test_real_time_playback_moves_one_second_of_samples_per_second();
+        test_pausing_reports_the_playhead_as_stopped();
         test_speed_slows_playback();
         test_playback_stops_at_the_end_unless_looping();
+        test_speed_set_from_elsewhere_drives_playback();
+        test_choosing_a_speed_or_loop_is_reported();
+        test_looping_set_from_elsewhere_wraps_playback();
         test_time_label_shows_the_hovered_sample_while_paused();
         test_time_label_returns_to_the_playhead_when_hover_leaves();
         test_time_label_ignores_hover_during_playback();

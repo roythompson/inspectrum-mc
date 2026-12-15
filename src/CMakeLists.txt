@@ -144,7 +144,7 @@ if (INSPECTRUM_3D_SPECTRUM)
     target_compile_definitions(inspectrum PRIVATE INSPECTRUM_3D_SPECTRUM)
     target_sources(inspectrum PRIVATE spectrum3dpanel.cpp spectrum3dview.cpp spectrum3doverlay.cpp
         spectrum3daxes.cpp
-        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp)
+        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp spectrumwaterfall.cpp)
     target_link_libraries(inspectrum Qt6::GuiPrivate Threads::Threads)
     qt_add_shaders(inspectrum "spectrum3d_shaders"
         PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
@@ -355,6 +355,15 @@ else()
 endif()
 add_test(NAME spectrumgrid_test COMMAND spectrumgrid_test)
 
+add_executable(spectrumwaterfall_test spectrumwaterfall_test.cpp spectrumwaterfall.cpp spectrumgrid.cpp
+    spectrumline.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumwaterfall_test Qt6::Core Threads::Threads ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(spectrumwaterfall_test Qt5::Core Threads::Threads ${FFTW_LIBRARIES})
+endif()
+add_test(NAME spectrumwaterfall_test COMMAND spectrumwaterfall_test)
+
 add_executable(spectrumcamera_test spectrumcamera_test.cpp spectrumcamera.cpp)
 if (Qt6_FOUND)
     target_link_libraries(spectrumcamera_test Qt6::Gui)
@@ -379,7 +388,7 @@ if (INSPECTRUM_3D_SPECTRUM)
     add_executable(spectrum3dpanel_test spectrum3dpanel_test.cpp spectrum3dpanel.cpp
         spectrum3doverlay.cpp spectrum3daxes.cpp axisformat.cpp
         spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp
-        spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
+        spectrumwaterfall.cpp spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
     target_link_libraries(spectrum3dpanel_test Qt6::Widgets Qt6::Concurrent Qt6::GuiPrivate
         Qt6::Test Threads::Threads ${FFTW_LIBRARIES})
     qt_add_shaders(spectrum3dpanel_test "spectrum3d_panel_test_shaders"

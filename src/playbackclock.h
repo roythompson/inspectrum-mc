@@ -10,6 +10,9 @@
 #include <cmath>
 #include <cstdint>
 
+// The speeds playback offers, fastest first; 1 is real time.
+constexpr double playbackSpeeds[] = {4.0, 2.0, 1.0, 0.5, 0.1, 0.01, 0.001};
+
 // The playhead's sample position; at speed 1 it moves one second of samples
 // per second of wall time.
 class PlaybackClock

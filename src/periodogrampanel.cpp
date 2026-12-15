@@ -379,16 +379,22 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
     speedComboBox = new QComboBox(contents);
     speedComboBox->setObjectName(QStringLiteral("playbackSpeedComboBox"));
     speedComboBox->setToolTip(tr("Seconds of recording played per second; 1× is real time"));
-    for (double speed : {4.0, 2.0, 1.0, 0.5, 0.1, 0.01, 0.001})
+    for (double speed : playbackSpeeds)
         speedComboBox->addItem(QString::number(speed) + QStringLiteral("×"), speed);
     speedComboBox->setCurrentIndex(speedComboBox->findText(QStringLiteral("1×")));
     connect(speedComboBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-            this, [this](int index) { clock.setSpeed(speedComboBox->itemData(index).toDouble()); });
+            this, [this](int index) {
+                clock.setSpeed(speedComboBox->itemData(index).toDouble());
+                emit speedChanged(clock.currentSpeed());
+            });
 
     loopCheckBox = new QCheckBox(tr("Loop"), contents);
     loopCheckBox->setObjectName(QStringLiteral("loopCheckBox"));
     connect(loopCheckBox, &QCheckBox::toggled, this,
-            [this](bool looping) { clock.setLooping(looping); });
+            [this](bool looping) {
+                clock.setLooping(looping);
+                emit loopingChanged(looping);
+            });
 
     timeLabel = new QLabel(contents);
     timeLabel->setObjectName(QStringLiteral("playheadTimeLabel"));
@@ -610,6 +616,18 @@ void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString,
     }
 }
 
+void PeriodogramPanel::setSpeed(double speed)
+{
+    const int index = speedComboBox->findData(speed);
+    if (index >= 0)
+        speedComboBox->setCurrentIndex(index);
+}
+
+void PeriodogramPanel::setLooping(bool looping)
+{
+    loopCheckBox->setChecked(looping);
+}
+
 void PeriodogramPanel::advanceBy(double wallSeconds)
 {
     clock.advance(wallSeconds);
@@ -629,6 +647,7 @@ void PeriodogramPanel::setPlaying(bool playing)
         if (play->isChecked())
             play->setChecked(false);
         updateTraces(false);
+        emit playheadMoved(clock.position(), false);
         return;
     }
     frameClock.start();

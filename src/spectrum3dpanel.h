@@ -19,7 +19,10 @@
 #include "samplesource.h"
 #include "spectrum3daxes.h"
 #include "spectrumgrid.h"
+#include "spectrumwaterfall.h"
 
+class QAction;
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QSlider;
@@ -51,10 +54,19 @@ public slots:
     void setChannelTints(const QList<QColor> &tints);
     void setAbsoluteFrequency(bool absolute);
     void setFrequencyOverride(double frequencyHz, bool enabled);
+    // While playing, the surface shows the window ending at the playhead and slides with it.
+    void setPlayhead(quint64 sample, bool playing);
+    // Select a speed or looping, as the other playback controls chose.
+    void setSpeed(double speed);
+    void setLooping(bool looping);
     // Marks the spectrogram's hovered point on the surface when it lies on the grid shown.
     void showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
 
 signals:
+    // The panel's own playback controls; the playback itself runs elsewhere.
+    void playRequested(bool playing);
+    void speedChosen(double speed);
+    void loopingChosen(bool looping);
     void gridRequested(int channel, quint64 firstSample, quint64 lastSample, int fftSize);
     // The hovered point, for a crosshair in the spectrogram; valid is false when the hover ends.
     void hoverPointChanged(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
@@ -64,6 +76,10 @@ protected:
 
 private:
     QComboBox *channelComboBox;
+    QAction *playAction;
+    QComboBox *speedComboBox;
+    QCheckBox *loopCheckBox;
+    QLabel *timeLabel;
     QSlider *heightSlider;
     QLabel *badge;
     QLabel *hoverLabel;
@@ -74,11 +90,27 @@ private:
     std::shared_ptr<Spectrum3DProgress> progress;
     bool previewShown = false;
     QFutureWatcher<SpectrumGrid> watcher;
+    // While playing: the waterfall's layout, the rows on screen, and the frame being built.
+    bool following = false;
+    // As playback last reported, which the Play button shows.
+    bool playbackRunning = false;
+    quint64 playhead = 0;
+    WaterfallLayout waterfall;
+    WaterfallRows waterfallRows;
+    bool waterfallRowsShown = false;
+    WaterfallStep frameStep;
+    int frameChannel = -1;
+    quint64 frameGeneration = 0;
+    QFutureWatcher<SpectrumGrid> frameWatcher;
     std::shared_ptr<std::atomic<quint64>> generation;
     std::vector<Spectrum3DChannel> channels;
     QList<QColor> tints;
+    // The range built: the spectrogram's window, or where playback paused.
     quint64 firstSample = 0;
     quint64 lastSample = 0;
+    // The spectrogram's visible window as last reported.
+    quint64 reportedFirst = 0;
+    quint64 reportedLast = 0;
     int fftSize = 1024;
     int powerMin = -100;
     int powerMax = 0;
@@ -103,6 +135,9 @@ private:
     void rebuild();
     void showGrid();
     void showProgress();
+    void showPlayback(quint64 sample, bool playing);
+    void requestFrame();
+    void showFrame();
     void showOnSurface(const SpectrumGrid &grid, int channel, bool keepHover);
     void setBadge(const SpectrumGrid &grid, int rowsDone);
     void setReadout(bool valid, int row, int column);

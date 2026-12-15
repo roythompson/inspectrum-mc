@@ -9,6 +9,8 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QToolButton>
+#include <QCheckBox>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QImage>
@@ -17,10 +19,12 @@
 #include <QSignalSpy>
 #include <QThread>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <new>
 #include <stdexcept>
 #include <thread>
 
@@ -461,6 +465,389 @@ void test_refined_heights_move_the_marker()
     require(view.axesScene().marker.y() > before + 0.5f, "the marker stayed at the old height");
 }
 
+
+// Silent below loudFrom, a +250 Hz tone from there on, read at full speed.
+class ToneFromSource : public SampleSource<std::complex<float>>
+{
+public:
+    ToneFromSource(size_t length, size_t loudFrom) : length(length), loudFrom(loudFrom) {}
+    std::atomic<size_t> samplesRead{0};
+    std::atomic<bool> failing{false};
+    std::atomic<int> failedReads{0};
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t count) override
+    {
+        if (failing) {
+            ++failedReads;
+            throw std::bad_alloc();
+        }
+        if (start + count > length)
+            return nullptr;
+        samplesRead += count;
+        std::unique_ptr<std::complex<float>[]> samples(new std::complex<float>[count]());
+        for (size_t index = 0; index < count; ++index) {
+            const size_t sample = start + index;
+            if (sample >= loudFrom)
+                samples[index] = std::polar(1.0f, static_cast<float>(M_PI / 2.0 * (sample % 4)));
+        }
+        return samples;
+    }
+    size_t count() override { return length; }
+    double rate() override { return 1000.0; }
+    float relativeBandwidth() override { return 1.0f; }
+
+private:
+    size_t length;
+    size_t loudFrom;
+};
+
+// A 100000-sample window at FFT 1024 plays as 195 rows of 512 samples (0.512 s at 1000 Hz).
+struct PlaybackFixture : Fixture
+{
+    std::shared_ptr<ToneFromSource> source;
+
+    explicit PlaybackFixture(size_t loudFrom = 500000)
+        : Fixture(2000000), source(std::make_shared<ToneFromSource>(2000000, loudFrom))
+    {
+        panel->setChannels({{source, QStringLiteral("A")}});
+        require(waitFor([&] { return !panel->isBuilding(); }) && settle(300), "no grid was built");
+    }
+
+    const SpectrumGridAxes &axes() const { return panel->findChild<Spectrum3DView *>()->axesScene().axes; }
+
+    void play(quint64 sample)
+    {
+        panel->setPlayhead(sample, true);
+        require(waitFor([&] { return !panel->isBuilding(); }), "a playing frame never finished");
+    }
+
+    // The readout at a sample of the window: "— dB" for silence or a row not yet played.
+    QString readoutAt(quint64 sample)
+    {
+        panel->showSpectrogramHover(0, sample, 250.0, true);
+        return panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"))->text();
+    }
+};
+
+bool near(double value, double expected, double tolerance)
+{
+    return std::abs(value - expected) <= tolerance;
+}
+
+void test_playing_shows_the_window_ending_at_the_playhead()
+{
+    PlaybackFixture fixture;
+
+    fixture.play(400000);
+
+    // Sample 400000 is in row 781; rows 586 to 780 have fully played.
+    if (!near(fixture.axes().lastSeconds, 399.872, 1e-6) || !near(fixture.axes().firstSeconds, 300.032, 1e-6)) {
+        std::cerr << fixture.axes().firstSeconds << " to " << fixture.axes().lastSeconds << std::endl;
+        require(false, "the playing window did not end at the last played row");
+    }
+}
+
+void test_a_tone_enters_at_the_front_and_moves_back()
+{
+    PlaybackFixture fixture;
+    fixture.play(450000);
+    require(fixture.readoutAt(449000).endsWith("— dB"), "the surface was loud before the tone");
+
+    fixture.play(520000);
+    require(!fixture.readoutAt(515000).endsWith("— dB"), "the tone did not reach the front rows");
+    require(fixture.readoutAt(480000).endsWith("— dB"), "rows before the tone turned loud");
+
+    fixture.play(560000);
+    require(!fixture.readoutAt(515000).endsWith("— dB"), "the tone's first rows were lost as they moved back");
+    require(near(fixture.axes().lastSeconds, 1093 * 0.512, 1e-6), "the window did not slide with the playhead");
+}
+
+void test_page_turns_while_playing_keep_the_window_on_the_playhead()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
+    fixture.source->samplesRead = 0;
+
+    fixture.panel->setVisibleRange(390000, 490000);
+    settle(400);
+    fixture.play(401000);
+
+    require(requests.count() == 0, "a page turn while playing built the 2D window");
+    // Two new rows of 512 samples, not the window's 100000.
+    require(fixture.source->samplesRead < 10000, "a page turn rebuilt the whole playing window");
+    require(near(fixture.axes().lastSeconds, 400.896, 1e-6), "a page turn moved the playing window");
+}
+
+void test_zooming_while_playing_changes_how_much_time_is_shown()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+
+    fixture.panel->setVisibleRange(300000, 500000);
+    settle(200);
+    fixture.play(401000);
+
+    // 200000 samples are 390 rows of 512.
+    require(near(fixture.axes().lastSeconds - fixture.axes().firstSeconds, 199.68, 1e-6),
+            "zooming while playing kept the old window length");
+    require(near(fixture.axes().lastSeconds, 400.896, 1e-6), "the zoomed window did not end at the playhead");
+}
+
+void test_jumping_back_or_looping_keeps_no_old_rows()
+{
+    PlaybackFixture fixture;
+    fixture.play(700000);
+    require(!fixture.readoutAt(650000).endsWith("— dB"), "the tone was not on the surface");
+
+    fixture.play(300000);
+    for (quint64 sample = 200500; sample < 300000; sample += 5000)
+        require(fixture.readoutAt(sample).endsWith("— dB"), "a row from before the jump stayed on the surface");
+
+    fixture.play(700000);
+    fixture.play(1000);
+    for (quint64 sample = 500; sample < 100000; sample += 5000)
+        require(fixture.readoutAt(sample).endsWith("— dB"), "a row from before the loop stayed on the surface");
+    require(near(fixture.axes().firstSeconds, 0.0, 1e-9), "after the loop the window did not start at 0");
+}
+
+void test_pausing_keeps_the_range_and_fills_in_to_max_hold()
+{
+    PlaybackFixture fixture;
+    fixture.panel->setFFTSize(128);
+    fixture.panel->setVisibleRange(0, 1000000);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "no grid was built");
+    auto *badge = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dBadge"));
+    fixture.play(1500000);
+    require(badge->text() == "SAMPLED", "wide rows while playing were not marked SAMPLED");
+    const double first = fixture.axes().firstSeconds;
+    const double last = fixture.axes().lastSeconds;
+
+    fixture.panel->setPlayhead(1500000, false);
+    badgeTextsUntilMaxHold(fixture.panel);
+
+    require(fixture.axes().firstSeconds == first && fixture.axes().lastSeconds == last,
+            "pausing moved the surface away from where playback stopped");
+}
+
+void test_after_pausing_the_spectrogram_window_comes_back()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+    fixture.panel->setPlayhead(400000, false);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "the pause never settled");
+
+    fixture.panel->setVisibleRange(10000, 110000);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "no grid was built");
+
+    require(near(fixture.axes().firstSeconds, 10.0, 1e-9) && near(fixture.axes().lastSeconds, 110.0, 1e-6),
+            "the 2D window did not come back after the pause");
+}
+
+void test_a_hidden_panel_follows_from_where_playback_is_when_shown()
+{
+    PlaybackFixture fixture;
+    fixture.panel->hide();
+
+    for (quint64 sample = 400000; sample <= 420000; sample += 10000) {
+        fixture.panel->setPlayhead(sample, true);
+        require(!fixture.panel->isBuilding(), "a hidden panel built a frame");
+    }
+    fixture.panel->show();
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "no frame was built when shown");
+
+    require(near(fixture.axes().lastSeconds, 419.84, 1e-6), "the shown panel did not end at the playhead");
+}
+
+void test_the_surface_catches_up_with_a_playhead_that_moves_during_a_frame()
+{
+    PlaybackFixture fixture;
+
+    // Ticks arrive faster than frames finish.
+    for (quint64 sample = 400000; sample <= 420000; sample += 1000)
+        fixture.panel->setPlayhead(sample, true);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "a playing frame never finished");
+
+    require(near(fixture.axes().lastSeconds, 419.84, 1e-6), "the surface stayed behind the playhead");
+}
+
+void test_changing_the_fft_size_while_playing_rebuilds_at_the_playhead()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+
+    fixture.panel->setFFTSize(256);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "a playing frame never finished");
+
+    // 100000 samples at FFT 256 play as 512 rows of 195 samples.
+    require(fixture.axes().columns == 256, "the playing surface kept the old FFT size");
+    require(near(fixture.axes().lastSeconds, 2051 * 0.195, 1e-6), "the new layout did not end at the playhead");
+}
+
+void test_pausing_while_hidden_fills_in_where_playback_stopped()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+    fixture.panel->hide();
+    fixture.panel->setPlayhead(900000, true);
+
+    fixture.panel->setPlayhead(900000, false);
+    fixture.panel->show();
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "no grid was built when shown");
+
+    // Sample 900000 is in row 1757; rows 1562 to 1756 have fully played.
+    require(near(fixture.axes().firstSeconds, 799.744, 1e-6) && near(fixture.axes().lastSeconds, 899.584, 1e-6),
+            "the panel filled in an old window instead of where playback stopped");
+}
+
+void test_pausing_before_the_first_frame_fills_in_where_playback_stopped()
+{
+    PlaybackFixture fixture;
+
+    fixture.panel->setPlayhead(400000, true);
+    fixture.panel->setPlayhead(400000, false);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "the pause never settled");
+
+    require(near(fixture.axes().firstSeconds, 300.032, 1e-6) && near(fixture.axes().lastSeconds, 399.872, 1e-6),
+            "a quick play and pause did not stop where playback was");
+}
+
+void test_pausing_a_max_hold_surface_keeps_it_and_its_readout()
+{
+    PlaybackFixture fixture;
+    fixture.play(560000);
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+    emit view->hoverChanged(true, 190, 768);
+    const QString before = readout->text();
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
+
+    fixture.panel->setPlayhead(560000, false);
+    settle(400);
+
+    require(requests.count() == 0, "pausing rebuilt a surface that already held every FFT");
+    require(readout->text() == before, "pausing cleared the readout under the pointer");
+}
+
+void test_pausing_near_the_start_fills_in_the_rows_not_yet_played()
+{
+    PlaybackFixture fixture(0);
+    fixture.play(30000);
+    require(fixture.readoutAt(90000).endsWith("— dB"), "a row not yet played was filled while playing");
+
+    fixture.panel->setPlayhead(30000, false);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }) && settle(300), "the pause never settled");
+
+    require(!fixture.readoutAt(90000).endsWith("— dB"), "pausing near the start left rows empty");
+}
+
+void test_a_failing_read_does_not_retry_until_the_next_tick()
+{
+    PlaybackFixture fixture;
+    fixture.source->failing = true;
+
+    fixture.panel->setPlayhead(400000, true);
+    const bool idle = waitFor([&] { return !fixture.panel->isBuilding(); }, 1000);
+    const int failedBefore = fixture.source->failedReads;
+    settle(300);
+
+    require(idle && fixture.source->failedReads == failedBefore, "a failed frame was retried at once, again and again");
+}
+
+void test_the_play_button_asks_to_play_and_pause()
+{
+    PlaybackFixture fixture;
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::playRequested);
+    auto *button = fixture.panel->findChild<QToolButton *>(QStringLiteral("spectrum3dPlay"));
+    require(button && button->text() == "Play", "the panel had no Play button");
+
+    button->click();
+    fixture.panel->setPlayhead(1000, true);
+
+    require(requests.count() == 1 && requests.last().at(0).toBool(), "Play did not ask to play");
+    require(button->isChecked() && button->text() == "Pause", "the button did not turn to Pause while playing");
+
+    button->click();
+
+    require(requests.count() == 2 && !requests.last().at(0).toBool(), "Pause did not ask to pause");
+}
+
+void test_the_button_follows_playback_started_elsewhere()
+{
+    PlaybackFixture fixture;
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::playRequested);
+    auto *button = fixture.panel->findChild<QToolButton *>(QStringLiteral("spectrum3dPlay"));
+    require(button != nullptr, "the panel had no Play button");
+
+    fixture.panel->setPlayhead(1000, true);
+    const bool playingShown = button->isChecked() && button->text() == "Pause";
+    fixture.panel->setPlayhead(2000, false);
+
+    require(playingShown, "playback started elsewhere did not show Pause");
+    require(!button->isChecked() && button->text() == "Play", "a pause elsewhere did not show Play");
+    require(requests.count() == 0, "following playback asked for playback");
+}
+
+void test_play_that_does_not_start_shows_play_again()
+{
+    PlaybackFixture fixture;
+    auto *button = fixture.panel->findChild<QToolButton *>(QStringLiteral("spectrum3dPlay"));
+    require(button != nullptr, "the panel had no Play button");
+
+    // Nothing answers, as when there is no recording to play.
+    button->click();
+
+    require(!button->isChecked() && button->text() == "Play", "the button showed playback that never started");
+}
+
+void test_the_time_label_shows_the_playhead()
+{
+    PlaybackFixture fixture;
+    auto *label = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dTime"));
+    require(label != nullptr, "the panel had no playhead time");
+
+    fixture.panel->setPlayhead(250000, false);
+
+    require(label->text() == "t = 250.000000 s", "the time label did not show the playhead");
+}
+
+void test_speed_and_loop_choices_are_reported_and_set_quietly()
+{
+    PlaybackFixture fixture;
+    QSignalSpy speeds(fixture.panel, &Spectrum3DPanel::speedChosen);
+    QSignalSpy loops(fixture.panel, &Spectrum3DPanel::loopingChosen);
+    auto *speed = fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dSpeed"));
+    auto *loop = fixture.panel->findChild<QCheckBox *>(QStringLiteral("spectrum3dLoop"));
+    require(speed && loop, "the panel had no speed list or Loop");
+    require(speed->currentText() == "1×" && speed->count() == 7, "the speeds were not the Periodogram's, at 1×");
+
+    speed->setCurrentIndex(speed->findText("0.1×"));
+    loop->setChecked(true);
+
+    require(speeds.count() == 1 && speeds.last().at(0).toDouble() == 0.1, "choosing a speed was not reported");
+    require(loops.count() == 1 && loops.last().at(0).toBool(), "turning Loop on was not reported");
+
+    fixture.panel->setSpeed(0.01);
+    fixture.panel->setLooping(false);
+
+    require(speed->currentText() == "0.01×" && !loop->isChecked(), "speed or Loop set from elsewhere was not shown");
+    require(speeds.count() == 1 && loops.count() == 1, "a choice made elsewhere was reported back");
+}
+
+void test_a_still_pointer_reports_what_slides_under_it()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
+    emit view->hoverChanged(true, 100, 768);
+    const quint64 before = points.last().at(1).toULongLong();
+
+    fixture.play(410000);
+
+    // Ten seconds on is 19 rows of 512 samples later.
+    require(points.last().at(1).toULongLong() == before + 19 * 512,
+            "the 2D crosshair did not follow what moved under the pointer");
+}
 }
 
 int main(int argc, char **argv)
@@ -486,6 +873,27 @@ int main(int argc, char **argv)
         test_spectrogram_hover_ending_clears_the_marker();
         test_readout_follows_the_spectrogram_point_into_a_new_grid();
         test_refined_heights_move_the_marker();
+        test_playing_shows_the_window_ending_at_the_playhead();
+        test_a_tone_enters_at_the_front_and_moves_back();
+        test_page_turns_while_playing_keep_the_window_on_the_playhead();
+        test_zooming_while_playing_changes_how_much_time_is_shown();
+        test_jumping_back_or_looping_keeps_no_old_rows();
+        test_pausing_keeps_the_range_and_fills_in_to_max_hold();
+        test_after_pausing_the_spectrogram_window_comes_back();
+        test_a_hidden_panel_follows_from_where_playback_is_when_shown();
+        test_a_still_pointer_reports_what_slides_under_it();
+        test_the_play_button_asks_to_play_and_pause();
+        test_the_button_follows_playback_started_elsewhere();
+        test_play_that_does_not_start_shows_play_again();
+        test_the_time_label_shows_the_playhead();
+        test_speed_and_loop_choices_are_reported_and_set_quietly();
+        test_pausing_while_hidden_fills_in_where_playback_stopped();
+        test_pausing_before_the_first_frame_fills_in_where_playback_stopped();
+        test_pausing_a_max_hold_surface_keeps_it_and_its_readout();
+        test_pausing_near_the_start_fills_in_the_rows_not_yet_played();
+        test_a_failing_read_does_not_retry_until_the_next_tick();
+        test_the_surface_catches_up_with_a_playhead_that_moves_during_a_frame();
+        test_changing_the_fft_size_while_playing_rebuilds_at_the_playhead();
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

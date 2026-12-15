@@ -127,9 +127,9 @@ MainWindow::MainWindow()
     periodogramPanel->setFloating(true);
     periodogramPanel->hide();
     periodogramPanel->toggleViewAction()->setEnabled(false);
-    // Space plays even while the panel is closed, and opens it.
+    // Space plays even while the panel is closed, and opens it; Play in another panel does not.
     addAction(periodogramPanel->playAction());
-    connect(periodogramPanel->playAction(), &QAction::toggled, this, [this](bool playing) {
+    connect(periodogramPanel->playAction(), &QAction::triggered, this, [this](bool playing) {
         if (playing && periodogramPanel->toggleViewAction()->isEnabled())
             periodogramPanel->show();
     });
@@ -327,6 +327,19 @@ MainWindow::MainWindow()
             plots, &PlotView::setCrosshair);
     connect(plots, &PlotView::channelHoverChanged,
             spectrum3DPanel, &Spectrum3DPanel::showSpectrogramHover);
+    connect(periodogramPanel, &PeriodogramPanel::playheadMoved,
+            spectrum3DPanel, &Spectrum3DPanel::setPlayhead);
+    // The 3D panel's playback controls drive the one playback the Periodogram runs.
+    connect(spectrum3DPanel, &Spectrum3DPanel::playRequested,
+            periodogramPanel->playAction(), &QAction::setChecked);
+    connect(spectrum3DPanel, &Spectrum3DPanel::speedChosen,
+            periodogramPanel, &PeriodogramPanel::setSpeed);
+    connect(periodogramPanel, &PeriodogramPanel::speedChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setSpeed);
+    connect(spectrum3DPanel, &Spectrum3DPanel::loopingChosen,
+            periodogramPanel, &PeriodogramPanel::setLooping);
+    connect(periodogramPanel, &PeriodogramPanel::loopingChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setLooping);
 #endif
 
     // Set defaults after making connections so everything is in sync

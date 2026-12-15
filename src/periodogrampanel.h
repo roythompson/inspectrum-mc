@@ -103,6 +103,9 @@ public:
 
 public slots:
     void setSampleRate(double rate);
+    // Select a speed or looping, as the other playback controls chose.
+    void setSpeed(double speed);
+    void setLooping(bool looping);
     void setFFTSize(int size);
     void setPowerMin(int power);
     void setPowerMax(int power);
@@ -119,6 +122,8 @@ public slots:
 
 signals:
     void playheadMoved(quint64 sample, bool playing);
+    void speedChanged(double speed);
+    void loopingChanged(bool looping);
 
 protected:
     bool event(QEvent *event) override;

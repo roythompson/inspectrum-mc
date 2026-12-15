@@ -6,18 +6,22 @@
 
 #include "spectrum3dpanel.h"
 
+#include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSlider>
 #include <QThread>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
 #include <mutex>
 
+#include "playbackclock.h"
 #include "spectrogramcolormap.h"
 #include "spectrum3dview.h"
 
@@ -26,6 +30,7 @@ namespace {
 // Long enough to treat a drag or wheel burst in the spectrogram as one change.
 constexpr int rebuildDelayMs = 150;
 constexpr int progressIntervalMs = 100;
+const int maxRows = SpectrumGridRequest().maxRows;
 
 }
 
@@ -59,6 +64,24 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
 
     view = new Spectrum3DView;
 
+    playAction = new QAction(tr("Play"), this);
+    playAction->setCheckable(true);
+    playAction->setToolTip(tr("Play or pause; the surface follows the playhead while playing"));
+    auto *playButton = new QToolButton;
+    playButton->setObjectName(QStringLiteral("spectrum3dPlay"));
+    playButton->setDefaultAction(playAction);
+    speedComboBox = new QComboBox;
+    speedComboBox->setObjectName(QStringLiteral("spectrum3dSpeed"));
+    speedComboBox->setToolTip(tr("Seconds of recording played per second; 1× is real time"));
+    for (double speed : playbackSpeeds)
+        speedComboBox->addItem(QString::number(speed) + QStringLiteral("×"), speed);
+    speedComboBox->setCurrentIndex(speedComboBox->findData(1.0));
+    loopCheckBox = new QCheckBox(tr("Loop"));
+    loopCheckBox->setObjectName(QStringLiteral("spectrum3dLoop"));
+    timeLabel = new QLabel;
+    timeLabel->setObjectName(QStringLiteral("spectrum3dTime"));
+    timeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
     auto *controls = new QHBoxLayout;
     controls->addWidget(channelComboBox);
     controls->addWidget(new QLabel(tr("Height:")));
@@ -69,6 +92,13 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     auto *layout = new QVBoxLayout;
     layout->setContentsMargins(4, 4, 4, 4);
     layout->addLayout(controls);
+    auto *transport = new QHBoxLayout;
+    transport->addWidget(playButton);
+    transport->addWidget(speedComboBox);
+    transport->addWidget(loopCheckBox);
+    transport->addStretch();
+    transport->addWidget(timeLabel);
+    layout->addLayout(transport);
     layout->addWidget(view, 1);
     hoverLabel = new QLabel(tr("—"));
     hoverLabel->setObjectName(QStringLiteral("spectrum3dHover"));
@@ -85,10 +115,20 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     progressTimer.setInterval(progressIntervalMs);
     connect(&progressTimer, &QTimer::timeout, this, &Spectrum3DPanel::showProgress);
     connect(&watcher, &QFutureWatcher<SpectrumGrid>::finished, this, &Spectrum3DPanel::showGrid);
+    connect(&frameWatcher, &QFutureWatcher<SpectrumGrid>::finished, this, &Spectrum3DPanel::showFrame);
     connect(channelComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
         updateColormap();
         scheduleRebuild();
     });
+    connect(playAction, &QAction::triggered, this, [this](bool playing) {
+        emit playRequested(playing);
+        // Playback answers through setPlayhead; until it does, show what it last reported.
+        QSignalBlocker blocker(playAction);
+        playAction->setChecked(playbackRunning);
+    });
+    connect(speedComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int index) { emit speedChosen(speedComboBox->itemData(index).toDouble()); });
+    connect(loopCheckBox, &QCheckBox::toggled, this, &Spectrum3DPanel::loopingChosen);
     connect(heightSlider, &QSlider::valueChanged, this,
             [this](int value) { view->setHeightScale(value / 100.0f); });
     connect(resetButton, &QPushButton::clicked, view, &Spectrum3DView::resetCamera);
@@ -101,6 +141,7 @@ Spectrum3DPanel::~Spectrum3DPanel()
 {
     ++*generation;
     watcher.waitForFinished();
+    frameWatcher.waitForFinished();
 }
 
 void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChannels)
@@ -122,13 +163,22 @@ void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChann
 
 bool Spectrum3DPanel::isBuilding() const
 {
-    return rebuildTimer.isActive() || watcher.isRunning();
+    return rebuildTimer.isActive() || watcher.isRunning() || frameWatcher.isRunning();
 }
 
 void Spectrum3DPanel::setVisibleRange(quint64 newFirstSample, quint64 newLastSample)
 {
-    if (newFirstSample == firstSample && newLastSample == lastSample)
+    if (newFirstSample == reportedFirst && newLastSample == reportedLast)
         return;
+    const bool zoomed = newLastSample - newFirstSample != reportedLast - reportedFirst;
+    reportedFirst = newFirstSample;
+    reportedLast = newLastSample;
+    if (following) {
+        // A page turn changes nothing while playing; a new length is a zoom.
+        if (zoomed)
+            scheduleRebuild();
+        return;
+    }
     firstSample = newFirstSample;
     lastSample = newLastSample;
     scheduleRebuild();
@@ -167,10 +217,142 @@ void Spectrum3DPanel::showEvent(QShowEvent *event)
     scheduleRebuild();
 }
 
+void Spectrum3DPanel::setPlayhead(quint64 sample, bool playing)
+{
+    playhead = sample;
+    showPlayback(sample, playing);
+    if (playing) {
+        if (!following) {
+            following = true;
+            ++*generation;
+            rebuildTimer.stop();
+            progressTimer.stop();
+            waterfallRowsShown = false;
+        }
+        requestFrame();
+        return;
+    }
+    if (!following)
+        return;
+    following = false;
+    const WaterfallLayout layout = waterfallLayout(reportedLast - reportedFirst, fftSize, maxRows);
+    if (layout.rows < 1) {
+        firstSample = reportedFirst;
+        lastSample = reportedLast;
+        scheduleRebuild();
+        return;
+    }
+    // Every FFT of the window ending where playback stopped, in the waterfall's own layout.
+    const size_t rows = static_cast<size_t>(layout.rows);
+    const size_t playedEnd = waterfallPlayedEnd(layout, playhead);
+    const size_t first = playedEnd > rows ? playedEnd - rows : 0;
+    firstSample = first * layout.samplesPerRow;
+    lastSample = firstSample + rows * layout.samplesPerRow;
+    const bool alreadyEvery = waterfallRowsShown && !shownGrid.sampled && waterfallRows.first == first
+        && waterfallRows.builtEnd == first + rows;
+    if (!alreadyEvery)
+        scheduleRebuild();
+}
+
+void Spectrum3DPanel::setSpeed(double speed)
+{
+    const int index = speedComboBox->findData(speed);
+    QSignalBlocker blocker(speedComboBox);
+    if (index >= 0)
+        speedComboBox->setCurrentIndex(index);
+}
+
+void Spectrum3DPanel::setLooping(bool looping)
+{
+    QSignalBlocker blocker(loopCheckBox);
+    loopCheckBox->setChecked(looping);
+}
+
+void Spectrum3DPanel::showPlayback(quint64 sample, bool playing)
+{
+    playbackRunning = playing;
+    {
+        QSignalBlocker blocker(playAction);
+        playAction->setChecked(playing);
+    }
+    playAction->setText(playing ? tr("Pause") : tr("Play"));
+    const int channel = channelComboBox->currentIndex();
+    const double rate = channel >= 0 && channel < static_cast<int>(channels.size())
+        ? channels[static_cast<size_t>(channel)].source->rate()
+        : 0.0;
+    timeLabel->setText(rate > 0.0 ? tr("t = %1 s").arg(sample / rate, 0, 'f', 6)
+                                  : tr("sample %1").arg(sample));
+}
+
+void Spectrum3DPanel::requestFrame()
+{
+    const int channel = channelComboBox->currentIndex();
+    if (!following || !isVisible() || frameWatcher.isRunning() || channel < 0
+        || channel >= static_cast<int>(channels.size()))
+        return;
+    if (!waterfallRowsShown)
+        waterfall = waterfallLayout(reportedLast - reportedFirst, fftSize, maxRows);
+    if (waterfall.rows < 1)
+        return;
+    const WaterfallStep step = waterfallStep(waterfall, waterfallRowsShown ? &waterfallRows : nullptr,
+                                             waterfallPlayedEnd(waterfall, playhead));
+    // Nothing new has played yet.
+    if (step.buildEnd == step.buildFirst)
+        return;
+
+    frameStep = step;
+    frameChannel = channel;
+    frameGeneration = ++*generation;
+    const auto source = channels[static_cast<size_t>(channel)].source;
+    SpectrumGridRequest base;
+    base.fftSize = fftSize;
+    base.realSignal = source->realSignal();
+    const SpectrumGridRequest request = waterfallRequest(waterfall, step.buildFirst, step.buildEnd, base);
+    const int threads = std::max(1, QThread::idealThreadCount() - 1);
+    const auto latest = generation;
+    const quint64 current = frameGeneration;
+    frameWatcher.setFuture(QtConcurrent::run([source, request, threads, latest, current] {
+        return buildSpectrumGridParallel(*source, request, threads, {},
+                                         [latest, current] { return latest->load() != current; },
+                                         SpectrumGridLines::WithinBudget);
+    }));
+}
+
+void Spectrum3DPanel::showFrame()
+{
+    const SpectrumGrid block = frameWatcher.result();
+    if (!following || generation->load() != frameGeneration) {
+        requestFrame();
+        return;
+    }
+    // A read failed: the next tick tries again.
+    if (!block.complete)
+        return;
+    SpectrumGrid grid = block;
+    grid.rows = waterfall.rows;
+    grid.firstSample = frameStep.next.first * waterfall.samplesPerRow;
+    grid.samplesPerRow = static_cast<double>(waterfall.samplesPerRow);
+    std::vector<float> cells = shownGrid.dB;
+    applyWaterfallStep(waterfall, waterfallRows, frameStep, block.columns, block.dB.data(), cells);
+    grid.dB = std::move(cells);
+    const bool keepHover = waterfallRowsShown;
+    waterfallRows = frameStep.next;
+    waterfallRowsShown = true;
+    showOnSurface(grid, frameChannel, keepHover);
+    setBadge(grid, grid.sampled ? 0 : grid.rows);
+    // The playhead has usually moved on while this frame was built.
+    requestFrame();
+}
+
 void Spectrum3DPanel::scheduleRebuild()
 {
     // Whatever is building is for the old window; stop it now rather than when the new one starts.
     ++*generation;
+    if (following) {
+        waterfallRowsShown = false;
+        requestFrame();
+        return;
+    }
     if (isVisible())
         rebuildTimer.start();
 }
@@ -225,6 +407,8 @@ void Spectrum3DPanel::rebuild()
 
 void Spectrum3DPanel::showProgress()
 {
+    if (following)
+        return;
     SpectrumGrid grid;
     int rowsDone = 0;
     {
@@ -244,7 +428,7 @@ void Spectrum3DPanel::showGrid()
 {
     progressTimer.stop();
     const SpectrumGrid grid = watcher.result();
-    if (!grid.complete)
+    if (!grid.complete || following)
         return;
     showOnSurface(grid, requestedChannel, previewShown);
     setBadge(grid, grid.rows);
@@ -254,17 +438,17 @@ void Spectrum3DPanel::showOnSurface(const SpectrumGrid &grid, int channel, bool 
 {
     shownGrid = grid;
     shownChannel = channel;
-    if (keepHover) {
+    if (keepHover)
         view->setCells(grid.dB);
-    } else {
+    else
         view->setGrid(grid.rows, grid.columns, grid.dB);
-        updateAxes();
-    }
+    updateAxes();
     if (spectrogramHoverValid)
         showSpectrogramHover(spectrogramHoverChannel, spectrogramHoverSample,
                              spectrogramHoverOffsetHz, true);
     else if (keepHover && readoutRow >= 0)
-        setReadout(true, readoutRow, readoutColumn);
+        // While playing, a still pointer is over a later time: tell the 2D crosshair too.
+        showHover(true, readoutRow, readoutColumn);
 }
 
 void Spectrum3DPanel::setBadge(const SpectrumGrid &grid, int rowsDone)
@@ -273,6 +457,10 @@ void Spectrum3DPanel::setBadge(const SpectrumGrid &grid, int rowsDone)
         badge->setText(tr("MAX HOLD"));
         badge->setToolTip(tr("Every FFT in the window is in the surface; each cell holds "
                              "the loudest that falls in it."));
+    } else if (following) {
+        badge->setText(tr("SAMPLED"));
+        badge->setToolTip(tr("While playing, each time row holds an even spread of FFTs, so short "
+                             "bursts can be missed. Pause to add every one."));
     } else if (rowsDone == 0) {
         badge->setText(tr("SAMPLED"));
         badge->setToolTip(tr("A first look: each time row holds an even spread of FFTs, so "

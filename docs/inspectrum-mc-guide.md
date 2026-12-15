@@ -368,6 +368,17 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   using all but one of the computer's cores, and the badge counts the rows done
   (**SAMPLED 37%**) until it reads MAX HOLD. On a recent multi-core Mac the
   whole of a 3-second, 61.44 MS/s recording takes under a second.
+- The row under the panel's controls has the same **Play** / **Pause**, speed,
+  **Loop** and playhead time as the Periodogram. Both rows control the one
+  playback and show each other's changes; Play here doesn't open the Periodogram.
+- While playback runs, the surface follows the playhead instead of
+  the spectrogram's page: it shows a stretch as long as the spectrogram's
+  window, ending at the playhead, and slides forward as the recording plays,
+  so the newest time is always the front edge. Rows hold up to 16 FFTs while
+  playing, so a wide window reads **SAMPLED**. Pause and the surface stays where
+  it stopped and fills in to MAX HOLD; pan or zoom the spectrogram afterwards
+  to bring back its window. At real time a window shorter than a frame of
+  playback (about 33 ms) is replaced whole each frame rather than sliding.
 
 ## Mouse and keyboard reference
 
