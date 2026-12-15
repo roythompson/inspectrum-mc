@@ -24,6 +24,7 @@ class QComboBox;
 class QLabel;
 class QSlider;
 class Spectrum3DView;
+struct Spectrum3DProgress;
 
 struct Spectrum3DChannel
 {
@@ -50,6 +51,8 @@ public slots:
     void setChannelTints(const QList<QColor> &tints);
     void setAbsoluteFrequency(bool absolute);
     void setFrequencyOverride(double frequencyHz, bool enabled);
+    // Marks the spectrogram's hovered point on the surface when it lies on the grid shown.
+    void showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
 
 signals:
     void gridRequested(int channel, quint64 firstSample, quint64 lastSample, int fftSize);
@@ -66,6 +69,10 @@ private:
     QLabel *hoverLabel;
     Spectrum3DView *view;
     QTimer rebuildTimer;
+    // Polls the running build for its preview and finished rows, at most one surface update per tick.
+    QTimer progressTimer;
+    std::shared_ptr<Spectrum3DProgress> progress;
+    bool previewShown = false;
     QFutureWatcher<SpectrumGrid> watcher;
     std::shared_ptr<std::atomic<quint64>> generation;
     std::vector<Spectrum3DChannel> channels;
@@ -83,11 +90,24 @@ private:
     int shownChannel = -1;
     int requestedChannel = -1;
     SpectrumGridAxes shownAxes;
+    // The cell the readout describes, or -1.
+    int readoutRow = -1;
+    int readoutColumn = -1;
+    // The spectrogram's hovered point, mapped again onto each new grid.
+    bool spectrogramHoverValid = false;
+    int spectrogramHoverChannel = -1;
+    quint64 spectrogramHoverSample = 0;
+    double spectrogramHoverOffsetHz = 0.0;
 
     void scheduleRebuild();
     void rebuild();
     void showGrid();
+    void showProgress();
+    void showOnSurface(const SpectrumGrid &grid, int channel, bool keepHover);
+    void setBadge(const SpectrumGrid &grid, int rowsDone);
+    void setReadout(bool valid, int row, int column);
     void updateColormap();
     void updateAxes();
     void showHover(bool valid, int row, int column);
+    QString cellReadout(int row, int column) const;
 };

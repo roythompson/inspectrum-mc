@@ -45,3 +45,18 @@ struct SpectrumGrid
 SpectrumGrid buildSpectrumGrid(SampleSource<std::complex<float>> &source,
                                const SpectrumGridRequest &request,
                                const std::function<bool()> &cancelled = {});
+
+// Called once per finished block of rows, one call at a time, from a worker thread.
+using SpectrumGridRowsDone =
+    std::function<void(int firstRow, int rowCount, int columns, const float *cells)>;
+
+enum class SpectrumGridLines { Every, WithinBudget };
+
+// Rows spread over threads. With Every, all FFT lines whatever the budget; the grid equals
+// buildSpectrumGrid's with no budget, cell for cell. WithinBudget equals buildSpectrumGrid's.
+// Equality relies on the source returning null for a read past count(), as every source here does.
+SpectrumGrid buildSpectrumGridParallel(SampleSource<std::complex<float>> &source,
+                                       const SpectrumGridRequest &request, int threads,
+                                       const SpectrumGridRowsDone &rowsDone = {},
+                                       const std::function<bool()> &cancelled = {},
+                                       SpectrumGridLines lines = SpectrumGridLines::Every);

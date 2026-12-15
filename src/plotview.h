@@ -66,6 +66,8 @@ signals:
     void hoverPositionChanged(quint64 sample, double timeSeconds,
                               double frequencyHz, QString utcTime, bool valid,
                               double powerDb);
+    // The spectrogram channel under the pointer, with the frequency as an offset from its centre.
+    void channelHoverChanged(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
     void visibleTimeRangeChanged(quint64 sampleStart, quint64 sampleEnd);
     void timeZoomExponentRequested(int exponent);
     void minimumTimeZoomExponentChanged(int exponent, int fitDecimation);
@@ -225,6 +227,7 @@ private:
     void paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
     void updateAnnotationTooltip(QMouseEvent *event);
     void updateHoverPosition(QMouseEvent *event);
+    void clearHoverPosition();
     bool isPrimaryPlot(const Plot *plot) const;
     std::vector<PositionedPlot> positionedPlots() const;
     Plot *plotAt(int viewportY) const;

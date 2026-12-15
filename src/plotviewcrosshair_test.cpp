@@ -132,6 +132,73 @@ void test_crosshair_is_drawn_on_its_own_channel_only()
             "the crosshair for channel B was drawn on channel A");
 }
 
+struct ChannelHover
+{
+    int channel = -1;
+    quint64 sample = 0;
+    double frequencyOffsetHz = 0.0;
+    bool valid = false;
+};
+
+void test_hover_names_the_channel_and_frequency_offset_under_the_pointer()
+{
+    auto first = std::make_shared<SilentSource>();
+    auto second = std::make_shared<SilentSource>();
+    PlotView view(first);
+    view.setChannels({{first, QStringLiteral("A")}, {second, QStringLiteral("B")}});
+    view.setSampleRate(1000.0);
+    view.resize(900, 2300);
+    view.show();
+    view.setFFTAndZoom(1024, 1, 1);
+    QApplication::processEvents();
+    ChannelHover latest;
+    QObject::connect(&view, &PlotView::channelHoverChanged,
+                     [&](int channel, quint64 sample, double offsetHz, bool valid) {
+                         latest = {channel, sample, offsetHz, valid};
+                     });
+    bool sawFirst = false;
+    bool sawSecond = false;
+    bool matched = true;
+
+    for (int y = 0; y < view.viewport()->height(); y += 5) {
+        latest = ChannelHover();
+        const QPoint pixel(300, y);
+        QMouseEvent move(QEvent::MouseMove, QPointF(pixel), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view.viewport(), &move);
+        if (!latest.valid)
+            continue;
+        sawFirst |= latest.channel == 0;
+        sawSecond |= latest.channel == 1;
+        const Point point = hoverAt(view, pixel);
+        matched &= latest.sample == point.sample && latest.frequencyOffsetHz == point.frequencyHz;
+    }
+
+    require(sawFirst && sawSecond, "hovering down the view did not name both channels");
+    require(matched, "the channel hover did not agree with the hover readout's sample and frequency");
+}
+
+void test_hover_off_the_plots_ends_the_channel_hover()
+{
+    auto source = std::make_shared<SilentSource>();
+    PlotView view(source);
+    view.setSampleRate(1000.0);
+    view.resize(900, 700);
+    view.show();
+    view.setFFTAndZoom(1024, 1, 1);
+    hoverAt(view, QPoint(300, 250));
+    ChannelHover latest;
+    latest.valid = true;
+    QObject::connect(&view, &PlotView::channelHoverChanged,
+                     [&](int channel, quint64 sample, double offsetHz, bool valid) {
+                         latest = {channel, sample, offsetHz, valid};
+                     });
+
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(view.viewport(), &leave);
+
+    require(!latest.valid, "leaving the view did not end the channel hover");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -141,6 +208,8 @@ int main(int argc, char **argv)
         test_crosshair_crosses_at_the_hovered_point();
         test_crosshair_goes_away_when_the_hover_ends();
         test_crosshair_is_drawn_on_its_own_channel_only();
+        test_hover_names_the_channel_and_frequency_offset_under_the_pointer();
+        test_hover_off_the_plots_ends_the_channel_hover();
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

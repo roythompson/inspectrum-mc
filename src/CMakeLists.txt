@@ -83,6 +83,7 @@ if (NOT Qt6_FOUND)
 endif()
 find_package(FFTW REQUIRED)
 find_package(Liquid REQUIRED)
+find_package(Threads REQUIRED)
 
 # The 3D spectrum renders through Qt RHI (QRhiWidget, Qt 6.7) with build-time shaders.
 option(ENABLE_3D_SPECTRUM "Build the 3D spectrum panel when Qt supports it" ON)
@@ -144,7 +145,7 @@ if (INSPECTRUM_3D_SPECTRUM)
     target_sources(inspectrum PRIVATE spectrum3dpanel.cpp spectrum3dview.cpp spectrum3doverlay.cpp
         spectrum3daxes.cpp
         spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp)
-    target_link_libraries(inspectrum Qt6::GuiPrivate)
+    target_link_libraries(inspectrum Qt6::GuiPrivate Threads::Threads)
     qt_add_shaders(inspectrum "spectrum3d_shaders"
         PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
         FILES ${spectrum3d_shader_files})
@@ -348,9 +349,9 @@ add_test(NAME spectrumline_test COMMAND spectrumline_test)
 add_executable(spectrumgrid_test spectrumgrid_test.cpp spectrumgrid.cpp spectrumline.cpp
     fft.cpp samplesource.cpp abstractsamplesource.cpp)
 if (Qt6_FOUND)
-    target_link_libraries(spectrumgrid_test Qt6::Core ${FFTW_LIBRARIES})
+    target_link_libraries(spectrumgrid_test Qt6::Core Threads::Threads ${FFTW_LIBRARIES})
 else()
-    target_link_libraries(spectrumgrid_test Qt5::Core ${FFTW_LIBRARIES})
+    target_link_libraries(spectrumgrid_test Qt5::Core Threads::Threads ${FFTW_LIBRARIES})
 endif()
 add_test(NAME spectrumgrid_test COMMAND spectrumgrid_test)
 
@@ -380,7 +381,7 @@ if (INSPECTRUM_3D_SPECTRUM)
         spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp
         spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
     target_link_libraries(spectrum3dpanel_test Qt6::Widgets Qt6::Concurrent Qt6::GuiPrivate
-        Qt6::Test ${FFTW_LIBRARIES})
+        Qt6::Test Threads::Threads ${FFTW_LIBRARIES})
     qt_add_shaders(spectrum3dpanel_test "spectrum3d_panel_test_shaders"
         PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
         FILES ${spectrum3d_shader_files})

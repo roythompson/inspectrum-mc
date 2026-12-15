@@ -23,12 +23,16 @@ public:
     explicit Spectrum3DView(QWidget *parent = nullptr);
 
     void setGrid(int rows, int columns, const std::vector<float> &dB);
+    // New heights for the grid already shown, keeping the hover.
+    void setCells(const std::vector<float> &dB);
     void setAxes(const SpectrumGridAxes &axes, bool signedFrequency);
     void setPowerRange(int powerMin, int powerMax);
     void setColormap(const std::array<QRgb, 256> &colormap);
     void setHeightScale(float heightScale);
     void resetCamera();
     void setChannelLabel(const QString &label);
+    // Marks a cell without reporting it as hovered, for a point hovered elsewhere.
+    void setMarkerCell(bool visible, int row, int column);
     const SpectrumAxesScene &axesScene() const { return scene; }
 
 signals:

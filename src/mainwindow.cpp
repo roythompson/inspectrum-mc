@@ -325,6 +325,8 @@ MainWindow::MainWindow()
             spectrum3DPanel, &Spectrum3DPanel::setFrequencyOverride);
     connect(spectrum3DPanel, &Spectrum3DPanel::hoverPointChanged,
             plots, &PlotView::setCrosshair);
+    connect(plots, &PlotView::channelHoverChanged,
+            spectrum3DPanel, &Spectrum3DPanel::showSpectrogramHover);
 #endif
 
     // Set defaults after making connections so everything is in sync

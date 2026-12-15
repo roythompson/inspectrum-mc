@@ -355,15 +355,19 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   top-left corner names the one shown.
 - Hover over the surface to mark a cell; the line under the surface reads its
   frequency, time and power, the power being the dB the cell's height and
-  color come from. A crosshair marks the same point in the spectrogram.
+  color come from. A crosshair marks the same point in the spectrogram, and
+  hovering the spectrogram marks its point on the surface the same way.
 - Drag to orbit, Shift+drag or right-drag to pan, and use the wheel to zoom.
   Double-click or **Reset view** returns to the starting view. **Height** sets
   how far Power max stands above Power min.
 - The badge at the top right reads **MAX HOLD** when every FFT in the window is
   in the surface; each cell holds the loudest power that falls in it, as the
-  zoomed-out spectrogram does. On a wide window the panel caps the work at
-  8192 FFTs and the badge reads **SAMPLED**: each time row holds an even spread
-  of FFTs, so a short burst can be missed. Zoom in until it reads MAX HOLD.
+  zoomed-out spectrogram does. A wide window first shows a quick preview built
+  from 8192 FFTs, and the badge reads **SAMPLED**: each time row holds an even
+  spread of FFTs, so a short burst can be missed. The panel then adds every FFT,
+  using all but one of the computer's cores, and the badge counts the rows done
+  (**SAMPLED 37%**) until it reads MAX HOLD. On a recent multi-core Mac the
+  whole of a 3-second, 61.44 MS/s recording takes under a second.
 
 ## Mouse and keyboard reference
 

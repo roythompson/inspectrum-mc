@@ -7,9 +7,15 @@
 #include "spectrumgrid.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
+#include <mutex>
+#include <set>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -211,6 +217,340 @@ void test_cancelled_build_reports_incomplete()
     require(!grid.complete, "a cancelled build was reported complete");
 }
 
+// Deterministic noise: each sample depends only on its index, so any read order gives the same data.
+class NoiseSource : public SampleSource<std::complex<float>>
+{
+public:
+    explicit NoiseSource(size_t length) : NoiseSource(length, 0, length) {}
+    // Readable only in [readableFrom, readableTo), as a recording placed in a longer collection is.
+    NoiseSource(size_t length, size_t readableFrom, size_t readableTo)
+        : length(length), readableFrom(readableFrom), readableTo(readableTo) {}
+
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t count) override
+    {
+        if (start < readableFrom || start + count > readableTo)
+            return nullptr;
+        std::unique_ptr<std::complex<float>[]> samples(new std::complex<float>[count]);
+        for (size_t index = 0; index < count; ++index)
+            samples[index] = {unit(2 * (start + index)), unit(2 * (start + index) + 1)};
+        return samples;
+    }
+    size_t count() override { return length; }
+    double rate() override { return 1000.0; }
+    float relativeBandwidth() override { return 1.0f; }
+
+private:
+    size_t length;
+    size_t readableFrom;
+    size_t readableTo;
+
+    static float unit(uint64_t key)
+    {
+        uint64_t z = key + 0x9E3779B97F4A7C15ull;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        return static_cast<float>(z >> 40) / static_cast<float>(1 << 24) - 0.5f;
+    }
+};
+
+// Wraps a source to record, from any thread, which threads read it and the reads that returned samples.
+class ObservedSource : public SampleSource<std::complex<float>>
+{
+public:
+    explicit ObservedSource(SampleSource<std::complex<float>> &inner, int delayMilliseconds = 0)
+        : inner(inner), delayMilliseconds(delayMilliseconds) {}
+
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t count) override
+    {
+        if (delayMilliseconds > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMilliseconds));
+        auto samples = inner.getSamples(start, count);
+        std::lock_guard<std::mutex> lock(mutex);
+        threads.insert(std::this_thread::get_id());
+        if (samples) {
+            samplesRead += count;
+            ++reads;
+        }
+        return samples;
+    }
+    size_t count() override { return inner.count(); }
+    double rate() override { return inner.rate(); }
+    float relativeBandwidth() override { return 1.0f; }
+
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    size_t samplesRead = 0;
+    int reads = 0;
+
+private:
+    SampleSource<std::complex<float>> &inner;
+    int delayMilliseconds;
+};
+
+SpectrumGrid serialEveryLine(SampleSource<std::complex<float>> &source, SpectrumGridRequest request)
+{
+    request.lineBudget = std::numeric_limits<int>::max();
+    return buildSpectrumGrid(source, request);
+}
+
+bool sameGrid(const SpectrumGrid &a, const SpectrumGrid &b)
+{
+    return a.rows == b.rows && a.columns == b.columns && a.firstSample == b.firstSample
+        && a.samplesPerRow == b.samplesPerRow && a.linesPerRow == b.linesPerRow
+        && a.binsPerColumn == b.binsPerColumn && a.lowestOffsetHz == b.lowestOffsetHz
+        && a.highestOffsetHz == b.highestOffsetHz && a.sampled == b.sampled
+        && a.complete == b.complete && a.dB == b.dB;
+}
+
+struct EqualityCase
+{
+    const char *name;
+    size_t sourceLength;
+    SpectrumGridRequest request;
+};
+
+void test_parallel_grid_equals_the_serial_grid_cell_for_cell()
+{
+    std::vector<EqualityCase> cases;
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 200000;
+    request.fftSize = 128;
+    cases.push_back({"complex noise", 200000, request});
+    request.realSignal = true;
+    cases.push_back({"real signal", 200000, request});
+    request.realSignal = false;
+    request.fftSize = 4096;
+    request.maxColumns = 1024;
+    cases.push_back({"4096 bins held to 1024 columns", 200000, request});
+    request.fftSize = 128;
+    request.maxColumns = 1024;
+    request.firstSample = 150000;
+    request.lastSample = 260000;
+    cases.push_back({"range past the end", 200000, request});
+    request.firstSample = 1000;
+    request.lastSample = 201000;
+    request.maxRows = 37;
+    cases.push_back({"rows not a multiple of the task size", 250000, request});
+    request.firstSample = 5000;
+    request.lastSample = 5064;
+    request.maxRows = 512;
+    cases.push_back({"a single row", 200000, request});
+    request.firstSample = 0;
+    request.lastSample = 3000000;
+    request.fftSize = 1024;
+    request.maxRows = 2;
+    cases.push_back({"rows longer than one read block", 3000000, request});
+    request.firstSample = 777;
+    request.fftSize = 128;
+    cases.push_back({"blocks that do not start on a line", 3000000, request});
+
+    for (const EqualityCase &equality : cases) {
+        NoiseSource noise(equality.sourceLength);
+        const SpectrumGrid serial = serialEveryLine(noise, equality.request);
+        for (int threads : {1, 3, 8}) {
+            const SpectrumGrid parallel = buildSpectrumGridParallel(noise, equality.request, threads);
+            if (!sameGrid(parallel, serial)) {
+                std::cerr << equality.name << " at " << threads << " threads" << std::endl;
+                require(false, "the parallel grid differed from the serial grid");
+            }
+        }
+    }
+
+    // The last cases only test block boundaries if a row spans more than one read.
+    NoiseSource noise(3000000);
+    ObservedSource observed(noise);
+    buildSpectrumGridParallel(observed, cases.back().request, 1);
+    require(observed.reads > cases.back().request.maxRows, "no row needed more than one read");
+}
+
+void test_parallel_preview_equals_the_serial_sampled_grid()
+{
+    NoiseSource noise(3000000);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 3000000;
+    request.fftSize = 128;
+    request.lineBudget = 2000;
+    const SpectrumGrid serial = buildSpectrumGrid(noise, request);
+    require(serial.sampled, "the serial grid was not over its budget");
+
+    const SpectrumGrid parallel = buildSpectrumGridParallel(noise, request, 4, {}, {},
+                                                            SpectrumGridLines::WithinBudget);
+
+    require(sameGrid(parallel, serial), "the parallel preview differed from the serial sampled grid");
+}
+
+void test_a_sampled_preview_reads_only_its_lines()
+{
+    NoiseSource noise(3000000);
+    ObservedSource observed(noise);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 3000000;
+    request.fftSize = 128;
+    request.lineBudget = 2000;
+
+    const SpectrumGrid preview = buildSpectrumGridParallel(observed, request, 4, {}, {},
+                                                           SpectrumGridLines::WithinBudget);
+
+    const size_t lines = static_cast<size_t>(preview.rows) * preview.linesPerRow;
+    require(preview.sampled && lines <= 2000, "the preview was not held to its budget");
+    require(observed.samplesRead <= lines * 128 * 11 / 10, "the preview read samples between its lines");
+}
+
+void test_burst_in_one_line_per_row_shows_in_every_row()
+{
+    // The tone sounds for the first 64 samples of every 4096, which is one row of 64 lines.
+    ToneSource bursts(4096, 0, 64);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 16 * 4096;
+    request.fftSize = 128;
+    request.maxRows = 16;
+    request.lineBudget = 16 * 2;
+
+    const SpectrumGrid sampled = buildSpectrumGridParallel(bursts, request, 4, {}, {},
+                                                           SpectrumGridLines::WithinBudget);
+    const SpectrumGrid full = buildSpectrumGridParallel(bursts, request, 4);
+
+    require(sampled.sampled && loudestIn(sampled, 0) < -100.0f, "the sampled grid did not miss the burst");
+    require(full.complete && full.rows == 16, "the full grid did not build 16 rows");
+    for (int row = 0; row < full.rows; ++row)
+        require(loudestIn(full, row) > -30.0f, "a row of the full grid missed its burst");
+}
+
+void test_work_is_spread_across_threads()
+{
+    NoiseSource noise(64 * 4096);
+    ObservedSource observed(noise, 1);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 64 * 4096;
+    request.fftSize = 128;
+    request.maxRows = 64;
+
+    buildSpectrumGridParallel(observed, request, 4);
+
+    require(observed.threads.size() >= 2, "every read came from one thread");
+}
+
+void test_each_sample_is_read_about_once()
+{
+    NoiseSource noise(64 * 4096);
+    ObservedSource observed(noise);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 64 * 4096;
+    request.fftSize = 128;
+    request.maxRows = 64;
+    const size_t range = request.lastSample - request.firstSample;
+
+    buildSpectrumGridParallel(observed, request, 4);
+
+    require(observed.samplesRead >= range, "the builder did not read the whole range");
+    // Reading per line would read every sample twice, since the lines overlap by half.
+    require(observed.samplesRead <= range * 11 / 10 + 2 * 128 * 64,
+            "the builder read far more samples than the range");
+}
+
+void test_every_row_is_reported_once_with_its_final_cells()
+{
+    NoiseSource noise(200000);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 200000;
+    request.fftSize = 128;
+    std::mutex mutex;
+    std::vector<int> timesReported(512, 0);
+    std::vector<float> reportedCells(static_cast<size_t>(512) * 1024, 0.0f);
+
+    const SpectrumGrid grid = buildSpectrumGridParallel(
+        noise, request, 4, [&](int firstRow, int rowCount, int columns, const float *cells) {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (int row = firstRow; row < firstRow + rowCount; ++row)
+                ++timesReported[row];
+            std::copy(cells, cells + static_cast<size_t>(rowCount) * columns,
+                      reportedCells.begin() + static_cast<size_t>(firstRow) * columns);
+        });
+
+    require(grid.complete && grid.rows == 512, "the build did not finish 512 rows");
+    require(std::all_of(timesReported.begin(), timesReported.end(), [](int times) { return times == 1; }),
+            "a row was reported other than exactly once");
+    require(std::equal(grid.dB.begin(), grid.dB.end(), reportedCells.begin()),
+            "the reported cells differed from the finished grid");
+}
+
+void test_cancelling_stops_the_build_promptly()
+{
+    NoiseSource noise(3000000);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 3000000;
+    request.fftSize = 1024;
+    std::atomic<bool> cancelled{false};
+    std::atomic<int> reports{0};
+    std::chrono::steady_clock::time_point cancelledAt;
+
+    const SpectrumGrid grid = buildSpectrumGridParallel(
+        noise, request, 4,
+        [&](int, int, int, const float *) {
+            if (reports++ == 0) {
+                cancelledAt = std::chrono::steady_clock::now();
+                cancelled = true;
+            }
+        },
+        [&] { return cancelled.load(); });
+    const auto stoppedAfter = std::chrono::steady_clock::now() - cancelledAt;
+
+    require(!grid.complete, "a cancelled build was reported complete");
+    require(reports == 1, "rows were reported after the build was cancelled");
+    require(stoppedAfter < std::chrono::milliseconds(100), "the build ran on for 100 ms after cancelling");
+}
+
+void test_a_recording_inside_a_longer_timeline_is_still_read_in_blocks()
+{
+    // A collection places a recording in [1.5M, 4.2M) of a 6M-sample timeline.
+    NoiseSource noise(6000000, 1500000, 4200000);
+    ObservedSource observed(noise);
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 6000000;
+    request.fftSize = 128;
+    const SpectrumGrid serial = serialEveryLine(noise, request);
+
+    const SpectrumGrid parallel = buildSpectrumGridParallel(observed, request, 4);
+
+    require(sameGrid(parallel, serial), "the parallel grid differed from the serial grid");
+    require(observed.reads < 1000, "lines near the recording's ends were read one at a time");
+}
+
+class ThrowingSource : public NoiseSource
+{
+public:
+    ThrowingSource() : NoiseSource(3000000) {}
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t count) override
+    {
+        if (start > 2000000)
+            throw std::bad_alloc();
+        return NoiseSource::getSamples(start, count);
+    }
+};
+
+void test_a_read_that_throws_leaves_the_grid_incomplete()
+{
+    ThrowingSource throwing;
+    SpectrumGridRequest request;
+    request.firstSample = 0;
+    request.lastSample = 3000000;
+    request.fftSize = 128;
+
+    const SpectrumGrid grid = buildSpectrumGridParallel(throwing, request, 4);
+
+    require(!grid.complete, "a build whose reads threw was reported complete");
+}
+
 }
 
 int main()
@@ -225,6 +565,16 @@ int main()
         test_wide_fft_holds_the_loudest_of_adjacent_bins();
         test_rows_past_the_recording_read_minus_infinity();
         test_cancelled_build_reports_incomplete();
+        test_parallel_grid_equals_the_serial_grid_cell_for_cell();
+        test_parallel_preview_equals_the_serial_sampled_grid();
+        test_a_sampled_preview_reads_only_its_lines();
+        test_burst_in_one_line_per_row_shows_in_every_row();
+        test_work_is_spread_across_threads();
+        test_each_sample_is_read_about_once();
+        test_every_row_is_reported_once_with_its_final_cells();
+        test_cancelling_stops_the_build_promptly();
+        test_a_recording_inside_a_longer_timeline_is_still_read_in_blocks();
+        test_a_read_that_throws_leaves_the_grid_incomplete();
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

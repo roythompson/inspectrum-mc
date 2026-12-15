@@ -28,6 +28,19 @@ void Spectrum3DView::setGrid(int newRows, int newColumns, const std::vector<floa
     update();
 }
 
+void Spectrum3DView::setCells(const std::vector<float> &newDb)
+{
+    dB = newDb;
+    renderer.setGrid(rows, columns, dB);
+    if (scene.hasMarker) {
+        const SpectrumHeightField field{rows, columns, dB.data(), scene.powerMin, scene.powerMax,
+                                        scene.heightScale};
+        scene.marker.setY(field.heightAt(scene.marker.x(), scene.marker.z()));
+        overlay->setScene(scene);
+    }
+    update();
+}
+
 void Spectrum3DView::setAxes(const SpectrumGridAxes &axes, bool signedFrequency)
 {
     scene.valid = axes.rows > 0;
@@ -161,13 +174,23 @@ void Spectrum3DView::updateHover(QPointF pixel)
         clearHover();
         return;
     }
-    const float x = (column + 0.5f) / columns;
-    const float z = (row + 0.5f) / rows;
-    scene.hasMarker = true;
-    scene.marker = QVector3D(x, field.heightAt(x, z), z);
-    overlay->setScene(scene);
+    setMarkerCell(true, row, column);
     hovering = true;
     emit hoverChanged(true, row, column);
+}
+
+void Spectrum3DView::setMarkerCell(bool visible, int row, int column)
+{
+    scene.hasMarker = visible && row >= 0 && row < rows && column >= 0 && column < columns
+        && rows >= 2 && columns >= 2;
+    if (scene.hasMarker) {
+        const SpectrumHeightField field{rows, columns, dB.data(), scene.powerMin, scene.powerMax,
+                                        scene.heightScale};
+        const float x = (column + 0.5f) / columns;
+        const float z = (row + 0.5f) / rows;
+        scene.marker = QVector3D(x, field.heightAt(x, z), z);
+    }
+    overlay->setScene(scene);
 }
 
 void Spectrum3DView::clearHover()

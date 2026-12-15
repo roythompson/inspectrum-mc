@@ -33,17 +33,22 @@ void computeSpectrumLine(SampleSource<std::complex<float>> &source, FFT &fft,
                   -std::numeric_limits<float>::infinity());
         return;
     }
+    spectrumLineFromSamples(buffer.get(), buffer.get(), fft, window, fftSize, destination);
+}
 
+void spectrumLineFromSamples(const std::complex<float> *samples, std::complex<float> *scratch,
+                             FFT &fft, const float *window, int fftSize, float *destination)
+{
     for (int index = 0; index < fftSize; ++index)
-        buffer[index] *= window[index];
-    fft.process(buffer.get(), buffer.get());
+        scratch[index] = samples[index] * window[index];
+    fft.process(scratch, scratch);
 
     const float invFFTSize = 1.0f / fftSize;
     const float logMultiplier = 10.0f / log2f(10.0f);
     for (int index = 0; index < fftSize; ++index) {
         // FFTW puts DC first; swapping halves puts the lowest frequency first.
         const int reordered = index ^ (fftSize >> 1);
-        const auto value = buffer[reordered] * invFFTSize;
+        const auto value = scratch[reordered] * invFFTSize;
         const float power = value.real() * value.real() + value.imag() * value.imag();
         destination[index] = log2f(power) * logMultiplier;
     }

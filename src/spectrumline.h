@@ -19,3 +19,7 @@ std::vector<float> hannWindow(int size);
 void computeSpectrumLine(SampleSource<std::complex<float>> &source, FFT &fft,
                          const float *window, int fftSize, size_t sample,
                          float *destination);
+
+// The same line from fftSize samples already read; scratch holds fftSize values and may be samples.
+void spectrumLineFromSamples(const std::complex<float> *samples, std::complex<float> *scratch,
+                             FFT &fft, const float *window, int fftSize, float *destination);
