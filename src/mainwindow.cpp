@@ -176,7 +176,7 @@ MainWindow::MainWindow()
     QAction *spectrum3DViewAction = spectrum3DPanel->toggleViewAction();
     spectrum3DViewAction->setObjectName(QStringLiteral("spectrum3DViewAction"));
     spectrum3DViewAction->setText(tr("3D Spectrum"));
-    spectrum3DViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+3")));
+    spectrum3DViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
     viewMenu->addAction(spectrum3DViewAction);
 #endif
 
@@ -340,6 +340,10 @@ MainWindow::MainWindow()
             periodogramPanel, &PeriodogramPanel::setLooping);
     connect(periodogramPanel, &PeriodogramPanel::loopingChanged,
             spectrum3DPanel, &Spectrum3DPanel::setLooping);
+    connect(spectrum3DPanel, &Spectrum3DPanel::timeCentreRequested,
+            plots, &PlotView::centerOnTime);
+    connect(spectrum3DPanel, &Spectrum3DPanel::playheadRequested,
+            periodogramPanel, &PeriodogramPanel::seek);
 #endif
 
     // Set defaults after making connections so everything is in sync

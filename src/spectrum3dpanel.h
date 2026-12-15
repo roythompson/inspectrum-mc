@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QColor>
+#include <QRect>
 #include <QDockWidget>
 #include <QFutureWatcher>
 #include <QList>
@@ -25,6 +26,7 @@ class QAction;
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QScrollBar;
 class QSlider;
 class Spectrum3DView;
 struct Spectrum3DProgress;
@@ -67,11 +69,15 @@ signals:
     void playRequested(bool playing);
     void speedChosen(double speed);
     void loopingChosen(bool looping);
+    // The time scrollbar: centre the spectrogram here, or, while playing, move the playhead here.
+    void timeCentreRequested(quint64 sample);
+    void playheadRequested(quint64 sample);
     void gridRequested(int channel, quint64 firstSample, quint64 lastSample, int fftSize);
     // The hovered point, for a crosshair in the spectrogram; valid is false when the hover ends.
     void hoverPointChanged(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
 
 protected:
+    bool event(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
 
 private:
@@ -80,6 +86,11 @@ private:
     QComboBox *speedComboBox;
     QCheckBox *loopCheckBox;
     QLabel *timeLabel;
+    QScrollBar *timeScrollBar;
+    // The floating size to go back to after a title-bar double-click maximized it.
+    QRect geometryBeforeMaximize;
+    // Samples per scrollbar step, so a long recording fits the scrollbar's int range.
+    quint64 scrollUnit = 1;
     QSlider *heightSlider;
     QLabel *badge;
     QLabel *hoverLabel;
@@ -135,7 +146,13 @@ private:
     void rebuild();
     void showGrid();
     void showProgress();
+    void toggleFloatingMaximized();
     void showPlayback(quint64 sample, bool playing);
+    void followPlayback(bool playing);
+    // The range the surface shows, or is about to: the playing window, else the range built.
+    void rangeOnSurface(quint64 &first, quint64 &length) const;
+    void updateTimeScrollBar();
+    void scrollTimeTo(int value);
     void requestFrame();
     void showFrame();
     void showOnSurface(const SpectrumGrid &grid, int channel, bool keepHover);

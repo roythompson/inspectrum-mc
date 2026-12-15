@@ -38,6 +38,8 @@ public:
 signals:
     // The cell under the pointer; valid is false when the pointer is off the surface.
     void hoverChanged(bool valid, int row, int column);
+    // Alt+wheel over the surface: steps through time, positive for later.
+    void timeScrolled(double steps);
 
 protected:
     void initialize(QRhiCommandBuffer *commandBuffer) override;

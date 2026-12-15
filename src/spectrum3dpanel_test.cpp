@@ -17,6 +17,10 @@
 #include <QMainWindow>
 #include <QPainter>
 #include <QSignalSpy>
+#include <QScreen>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <QScrollBar>
 #include <QThread>
 #include <algorithm>
 #include <atomic>
@@ -833,6 +837,129 @@ void test_speed_and_loop_choices_are_reported_and_set_quietly()
     require(speeds.count() == 1 && loops.count() == 1, "a choice made elsewhere was reported back");
 }
 
+QScrollBar *timeScrollBar(Spectrum3DPanel *panel)
+{
+    auto *bar = panel->findChild<QScrollBar *>(QStringLiteral("spectrum3dTimeScroll"));
+    require(bar != nullptr, "the panel had no time scrollbar");
+    return bar;
+}
+
+void test_the_time_scrollbar_shows_the_window_within_the_recording()
+{
+    Fixture fixture;
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "no grid was built");
+    QScrollBar *bar = timeScrollBar(fixture.panel);
+    require(bar->minimum() == 0 && bar->maximum() == 900000 && bar->pageStep() == 100000
+                && bar->singleStep() == 10000 && bar->value() == 0,
+            "the scrollbar did not span the recording with a window-sized handle at the start");
+
+    fixture.panel->setVisibleRange(300000, 400000);
+
+    require(bar->value() == 300000, "the scrollbar did not follow the spectrogram's window");
+}
+
+void test_scrolling_the_scrollbar_centres_the_spectrogram_there()
+{
+    Fixture fixture;
+    QSignalSpy centres(fixture.panel, &Spectrum3DPanel::timeCentreRequested);
+
+    timeScrollBar(fixture.panel)->triggerAction(QAbstractSlider::SliderPageStepAdd);
+
+    require(centres.count() == 1 && centres.last().at(0).toULongLong() == 150000,
+            "a page along the scrollbar did not centre the spectrogram on the next window");
+}
+
+void test_updates_leave_a_held_scrollbar_handle_alone()
+{
+    Fixture fixture;
+    QScrollBar *bar = timeScrollBar(fixture.panel);
+    bar->setSliderDown(true);
+
+    fixture.panel->setVisibleRange(300000, 400000);
+
+    require(bar->value() == 0, "an update moved the handle while it was held");
+}
+
+void test_alt_wheel_over_the_surface_steps_a_tenth_of_the_window()
+{
+    Fixture fixture;
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    QSignalSpy centres(fixture.panel, &Spectrum3DPanel::timeCentreRequested);
+    const QPointF middle(view->width() / 2.0, view->height() / 2.0);
+    QWheelEvent plain(middle, view->mapToGlobal(middle), QPoint(), QPoint(0, -120), Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view, &plain);
+    require(centres.count() == 0, "a plain wheel scrolled in time instead of zooming");
+
+    QWheelEvent alt(middle, view->mapToGlobal(middle), QPoint(), QPoint(0, -120), Qt::NoButton,
+                    Qt::AltModifier, Qt::NoScrollPhase, false);
+    QApplication::sendEvent(view, &alt);
+
+    require(centres.count() == 1 && centres.last().at(0).toULongLong() == 60000,
+            "Alt+wheel toward you did not step a tenth of the window later");
+}
+
+void test_scrolling_while_playing_moves_the_playhead()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+    QSignalSpy centres(fixture.panel, &Spectrum3DPanel::timeCentreRequested);
+    QSignalSpy seeks(fixture.panel, &Spectrum3DPanel::playheadRequested);
+    QScrollBar *bar = timeScrollBar(fixture.panel);
+    require(bar->value() == 300032 && bar->pageStep() == 99840, "the scrollbar did not show the playing window");
+
+    bar->triggerAction(QAbstractSlider::SliderPageStepAdd);
+
+    require(seeks.count() == 1 && seeks.last().at(0).toULongLong() == 499712,
+            "scrolling while playing did not move the playhead to the new window's end");
+    require(centres.count() == 0, "scrolling while playing moved the spectrogram instead");
+}
+
+void test_a_recording_longer_than_the_scrollbar_range_still_scrolls()
+{
+    Fixture fixture(5000000000ull);
+    QScrollBar *bar = timeScrollBar(fixture.panel);
+    QSignalSpy centres(fixture.panel, &Spectrum3DPanel::timeCentreRequested);
+
+    fixture.panel->setVisibleRange(4000000000ull, 4000100000ull);
+    bar->triggerAction(QAbstractSlider::SliderPageStepAdd);
+
+    require(bar->maximum() > 0 && centres.count() == 1, "the long recording's scrollbar did not scroll");
+    const quint64 centre = centres.last().at(0).toULongLong();
+    require(centre > 4000100000ull && centre < 4000200000ull,
+            "a page along a long recording's scrollbar did not land on the next window");
+}
+
+void test_double_clicking_the_floating_title_bar_maximizes_and_restores()
+{
+    QMainWindow window;
+    window.setCentralWidget(new QWidget(&window));
+    auto *panel = new Spectrum3DPanel(QStringLiteral("3D Spectrum"), &window);
+    window.addDockWidget(Qt::RightDockWidgetArea, panel);
+    window.show();
+    panel->setFloating(true);
+    panel->setGeometry(100, 100, 300, 200);
+    QApplication::processEvents();
+    const QRect floatingGeometry = panel->geometry();
+    const QRect available = panel->screen()->availableGeometry();
+    QMouseEvent doubleClick(QEvent::NonClientAreaMouseButtonDblClick, QPointF(20, -10),
+                            panel->mapToGlobal(QPoint(20, -10)), Qt::LeftButton, Qt::LeftButton,
+                            Qt::NoModifier);
+
+    QApplication::sendEvent(panel, &doubleClick);
+    QApplication::processEvents();
+
+    require(panel->isFloating(), "double-clicking the floating panel's title bar docked it");
+    require(panel->frameGeometry() == available,
+            "double-clicking did not fill the screen with the window and its title bar");
+
+    QApplication::sendEvent(panel, &doubleClick);
+    QApplication::processEvents();
+
+    require(panel->isFloating() && panel->geometry() == floatingGeometry,
+            "a second double-click did not restore the earlier size");
+}
+
 void test_a_still_pointer_reports_what_slides_under_it()
 {
     PlaybackFixture fixture;
@@ -882,6 +1009,13 @@ int main(int argc, char **argv)
         test_after_pausing_the_spectrogram_window_comes_back();
         test_a_hidden_panel_follows_from_where_playback_is_when_shown();
         test_a_still_pointer_reports_what_slides_under_it();
+        test_double_clicking_the_floating_title_bar_maximizes_and_restores();
+        test_the_time_scrollbar_shows_the_window_within_the_recording();
+        test_scrolling_the_scrollbar_centres_the_spectrogram_there();
+        test_updates_leave_a_held_scrollbar_handle_alone();
+        test_alt_wheel_over_the_surface_steps_a_tenth_of_the_window();
+        test_scrolling_while_playing_moves_the_playhead();
+        test_a_recording_longer_than_the_scrollbar_range_still_scrolls();
         test_the_play_button_asks_to_play_and_pause();
         test_the_button_follows_playback_started_elsewhere();
         test_play_that_does_not_start_shows_play_again();

@@ -337,7 +337,7 @@ raise **Average**, or use **Max hold** to catch it.
 
 ## The 3D Spectrum panel
 
-**View → 3D Spectrum** (`Ctrl+Shift+3`) opens a panel that draws the time window
+**View → 3D Spectrum** (`Ctrl+Shift+D`) opens a panel that draws the time window
 on screen in the spectrogram as a surface: frequency runs left to right, time
 runs from the back (earliest) to the front (latest), and power sets both the
 height and the color. The panel is drawn on the GPU, with Metal on macOS and
@@ -357,9 +357,17 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   frequency, time and power, the power being the dB the cell's height and
   color come from. A crosshair marks the same point in the spectrogram, and
   hovering the spectrogram marks its point on the surface the same way.
+- The scrollbar under the surface moves through the recording, its handle as
+  long as the window; **Alt+wheel** (Option+wheel on a Mac) over the surface
+  steps a tenth of the window, toward you for later. Either one scrolls the
+  spectrogram too. While playing, they move the playhead instead, and playback
+  carries on from there.
 - Drag to orbit, Shift+drag or right-drag to pan, and use the wheel to zoom.
   Double-click or **Reset view** returns to the starting view. **Height** sets
   how far Power max stands above Power min.
+- When the panel floats in its own window, double-clicking its title bar fills
+  the screen with it, and double-clicking again restores its size. To dock it,
+  drag it onto the main window.
 - The badge at the top right reads **MAX HOLD** when every FFT in the window is
   in the surface; each cell holds the loudest power that falls in it, as the
   zoomed-out spectrogram does. A wide window first shows a quick preview built
@@ -391,7 +399,7 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
 | `Ctrl+C` | Metadata panel | Copy the selected value |
 | `Ctrl+Shift+P` | Anywhere | Show or hide the Periodogram panel |
 | `Space` | Anywhere | Play or pause the periodogram playback |
-| `Ctrl+Shift+3` | Anywhere | Show or hide the 3D Spectrum panel |
+| `Ctrl+Shift+D` | Anywhere | Show or hide the 3D Spectrum panel |
 | Click | Spectrogram | Move the periodogram playhead |
 | Shift+drag | Spectrogram | Draw a box and add an annotation |
 | Drag an edge or corner of your annotation | Spectrogram | Resize it |

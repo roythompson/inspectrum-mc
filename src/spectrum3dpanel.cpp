@@ -12,6 +12,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QScreen>
+#include <QMouseEvent>
 #include <QSlider>
 #include <QThread>
 #include <QToolButton>
@@ -81,6 +84,10 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     timeLabel = new QLabel;
     timeLabel->setObjectName(QStringLiteral("spectrum3dTime"));
     timeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    timeScrollBar = new QScrollBar(Qt::Horizontal);
+    timeScrollBar->setObjectName(QStringLiteral("spectrum3dTimeScroll"));
+    timeScrollBar->setToolTip(tr("Scroll through the recording (or Alt+wheel over the surface); "
+                                 "while playing, moves the playhead"));
 
     auto *controls = new QHBoxLayout;
     controls->addWidget(channelComboBox);
@@ -100,6 +107,7 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     transport->addWidget(timeLabel);
     layout->addLayout(transport);
     layout->addWidget(view, 1);
+    layout->addWidget(timeScrollBar);
     hoverLabel = new QLabel(tr("—"));
     hoverLabel->setObjectName(QStringLiteral("spectrum3dHover"));
     hoverLabel->setToolTip(tr("Frequency, time and power of the cell under the pointer"));
@@ -129,6 +137,10 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     connect(speedComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int index) { emit speedChosen(speedComboBox->itemData(index).toDouble()); });
     connect(loopCheckBox, &QCheckBox::toggled, this, &Spectrum3DPanel::loopingChosen);
+    connect(timeScrollBar, &QScrollBar::valueChanged, this, &Spectrum3DPanel::scrollTimeTo);
+    connect(view, &Spectrum3DView::timeScrolled, this, [this](double steps) {
+        timeScrollBar->setValue(timeScrollBar->value() + qRound(steps * timeScrollBar->singleStep()));
+    });
     connect(heightSlider, &QSlider::valueChanged, this,
             [this](int value) { view->setHeightScale(value / 100.0f); });
     connect(resetButton, &QPushButton::clicked, view, &Spectrum3DView::resetCamera);
@@ -159,6 +171,7 @@ void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChann
     channelComboBox->setVisible(channels.size() > 1);
     updateColormap();
     scheduleRebuild();
+    updateTimeScrollBar();
 }
 
 bool Spectrum3DPanel::isBuilding() const
@@ -177,11 +190,12 @@ void Spectrum3DPanel::setVisibleRange(quint64 newFirstSample, quint64 newLastSam
         // A page turn changes nothing while playing; a new length is a zoom.
         if (zoomed)
             scheduleRebuild();
-        return;
+    } else {
+        firstSample = newFirstSample;
+        lastSample = newLastSample;
+        scheduleRebuild();
     }
-    firstSample = newFirstSample;
-    lastSample = newLastSample;
-    scheduleRebuild();
+    updateTimeScrollBar();
 }
 
 void Spectrum3DPanel::setFFTSize(int size)
@@ -190,6 +204,7 @@ void Spectrum3DPanel::setFFTSize(int size)
         return;
     fftSize = size;
     scheduleRebuild();
+    updateTimeScrollBar();
 }
 
 void Spectrum3DPanel::setPowerMin(int power)
@@ -210,6 +225,38 @@ void Spectrum3DPanel::setChannelTints(const QList<QColor> &newTints)
     updateColormap();
 }
 
+bool Spectrum3DPanel::event(QEvent *event)
+{
+    // Qt docks a floating panel on a title-bar double-click; maximize it instead.
+    // A native title bar sends the non-client event, Qt's own title bar the plain one.
+    if (isFloating() && (event->type() == QEvent::NonClientAreaMouseButtonDblClick
+                         || event->type() == QEvent::MouseButtonDblClick)) {
+        const auto mouseEvent = static_cast<QMouseEvent *>(event);
+        const bool onTitleBar = event->type() == QEvent::NonClientAreaMouseButtonDblClick
+            || !widget() || mouseEvent->pos().y() < widget()->geometry().top();
+        if (mouseEvent->button() == Qt::LeftButton && onTitleBar) {
+            toggleFloatingMaximized();
+            return true;
+        }
+    }
+    return QDockWidget::event(event);
+}
+
+void Spectrum3DPanel::toggleFloatingMaximized()
+{
+    const QRect frame = frameGeometry();
+    const QRect inner = geometry();
+    const QMargins decoration(inner.left() - frame.left(), inner.top() - frame.top(),
+                              frame.right() - inner.right(), frame.bottom() - inner.bottom());
+    const QRect maximized = screen()->availableGeometry().marginsRemoved(decoration);
+    if (inner == maximized && geometryBeforeMaximize.isValid()) {
+        setGeometry(geometryBeforeMaximize);
+        return;
+    }
+    geometryBeforeMaximize = inner;
+    setGeometry(maximized);
+}
+
 void Spectrum3DPanel::showEvent(QShowEvent *event)
 {
     QDockWidget::showEvent(event);
@@ -221,6 +268,12 @@ void Spectrum3DPanel::setPlayhead(quint64 sample, bool playing)
 {
     playhead = sample;
     showPlayback(sample, playing);
+    followPlayback(playing);
+    updateTimeScrollBar();
+}
+
+void Spectrum3DPanel::followPlayback(bool playing)
+{
     if (playing) {
         if (!following) {
             following = true;
@@ -282,6 +335,51 @@ void Spectrum3DPanel::showPlayback(quint64 sample, bool playing)
         : 0.0;
     timeLabel->setText(rate > 0.0 ? tr("t = %1 s").arg(sample / rate, 0, 'f', 6)
                                   : tr("sample %1").arg(sample));
+}
+
+void Spectrum3DPanel::rangeOnSurface(quint64 &first, quint64 &length) const
+{
+    if (!following) {
+        first = firstSample;
+        length = lastSample - firstSample;
+        return;
+    }
+    const WaterfallLayout layout = waterfallLayout(reportedLast - reportedFirst, fftSize, maxRows);
+    const size_t rows = static_cast<size_t>(std::max(layout.rows, 0));
+    const size_t playedEnd = waterfallPlayedEnd(layout, playhead);
+    first = (playedEnd > rows ? playedEnd - rows : 0) * layout.samplesPerRow;
+    length = rows * layout.samplesPerRow;
+}
+
+void Spectrum3DPanel::updateTimeScrollBar()
+{
+    if (timeScrollBar->isSliderDown())
+        return;
+    quint64 total = 0;
+    for (const auto &channel : channels)
+        total = std::max<quint64>(total, channel.source->count());
+    scrollUnit = std::max<quint64>(1, (total + (quint64(1) << 30) - 1) >> 30);
+    quint64 first = 0;
+    quint64 length = 0;
+    rangeOnSurface(first, length);
+    const quint64 lastStart = total > length ? total - length : 0;
+    QSignalBlocker blocker(timeScrollBar);
+    timeScrollBar->setRange(0, static_cast<int>(lastStart / scrollUnit));
+    timeScrollBar->setPageStep(std::max(1, static_cast<int>(length / scrollUnit)));
+    timeScrollBar->setSingleStep(std::max(1, static_cast<int>(length / 10 / scrollUnit)));
+    timeScrollBar->setValue(static_cast<int>(first / scrollUnit));
+}
+
+void Spectrum3DPanel::scrollTimeTo(int value)
+{
+    quint64 first = 0;
+    quint64 length = 0;
+    rangeOnSurface(first, length);
+    first = static_cast<quint64>(value) * scrollUnit;
+    if (following)
+        emit playheadRequested(first + length);
+    else
+        emit timeCentreRequested(first + length / 2);
 }
 
 void Spectrum3DPanel::requestFrame()

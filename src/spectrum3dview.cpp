@@ -134,6 +134,13 @@ void Spectrum3DView::mouseDoubleClickEvent(QMouseEvent *)
 
 void Spectrum3DView::wheelEvent(QWheelEvent *event)
 {
+    if (event->modifiers() & Qt::AltModifier) {
+        // Some platforms turn an Alt+wheel into a sideways scroll.
+        const QPoint delta = event->angleDelta();
+        emit timeScrolled(-(delta.y() != 0 ? delta.y() : delta.x()) / 120.0);
+        event->accept();
+        return;
+    }
     camera.zoom(event->angleDelta().y() / 120.0f);
     cameraChanged();
     updateHover(event->position());
