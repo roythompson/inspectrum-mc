@@ -29,6 +29,10 @@ public:
     void initialize(QRhi *rhi, QRhiRenderPassDescriptor *renderPass, int sampleCount);
     void render(QRhiCommandBuffer *commandBuffer, QRhiRenderTarget *renderTarget,
                 const QMatrix4x4 &viewProjection, const QColor &clearColor);
+    // For several surfaces in one pass: queue each one's uploads, begin the pass with those
+    // updates, then draw each inside it.
+    void prepare(QRhiResourceUpdateBatch *updates, const QMatrix4x4 &modelViewProjection);
+    void draw(QRhiCommandBuffer *commandBuffer, QSize pixelSize);
     void releaseResources();
 
 private:

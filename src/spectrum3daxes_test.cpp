@@ -131,6 +131,74 @@ void test_fin_hides_the_floor_behind_it()
     require(hit && (column == 4 || column == 5), "the pick went through the fin");
 }
 
+// Two flat 16 x 16 floors at Power min, placed by the given models.
+std::vector<PlacedHeightField> placedFloors(const std::vector<float> &dB, QMatrix4x4 first, QMatrix4x4 second)
+{
+    const SpectrumHeightField field{16, 16, dB.data(), -100, -20, 0.3f};
+    return {{field, first}, {field, second}};
+}
+
+QMatrix4x4 lifted(float y)
+{
+    QMatrix4x4 model;
+    model.translate(0.0f, y, 0.0f);
+    return model;
+}
+
+QMatrix4x4 squeezed(float left, float width)
+{
+    QMatrix4x4 model;
+    model.translate(left, 0.0f, 0.0f);
+    model.scale(width, 1.0f, 1.0f);
+    return model;
+}
+
+void test_looking_down_on_a_stack_picks_the_top_layer()
+{
+    const std::vector<float> dB(16 * 16, -100.0f);
+    int surface = -1, row = -1, column = -1;
+
+    const bool hit = pickAcrossSurfaces(placedFloors(dB, lifted(0.38f), lifted(0.0f)), {0.5f, 2.0f, 5.5f / 16},
+                                        {0, -1, 0}, surface, row, column);
+
+    require(hit && surface == 0 && row == 5 && column == 8, "looking down on a stack did not pick the top layer");
+}
+
+void test_looking_up_at_a_stack_picks_the_bottom_layer()
+{
+    const std::vector<float> dB(16 * 16, -100.0f);
+    int surface = -1, row = -1, column = -1;
+
+    const bool hit = pickAcrossSurfaces(placedFloors(dB, lifted(0.38f), lifted(0.0f)), {0.5f, -1.0f, 5.5f / 16},
+                                        {0, 1, 0}, surface, row, column);
+
+    require(hit && surface == 1, "looking up at a stack did not pick the bottom layer");
+}
+
+void test_a_ray_through_the_gap_between_surfaces_picks_nothing()
+{
+    const std::vector<float> dB(16 * 16, -100.0f);
+    int surface = -1, row = -1, column = -1;
+
+    const bool hit = pickAcrossSurfaces(placedFloors(dB, squeezed(0.0f, 0.47f), squeezed(0.53f, 0.47f)),
+                                        {0.5f, 2.0f, 0.5f}, {0, -1, 0}, surface, row, column);
+
+    require(!hit, "a ray through the gap picked a surface");
+}
+
+void test_a_narrow_surface_maps_back_to_its_own_cells()
+{
+    const std::vector<float> dB(16 * 16, -100.0f);
+    int surface = -1, row = -1, column = -1;
+
+    const bool hit = pickAcrossSurfaces(placedFloors(dB, squeezed(0.0f, 0.47f), squeezed(0.53f, 0.47f)),
+                                        {0.53f + 0.47f * 3.5f / 16, 2.0f, 9.5f / 16}, {0, -1, 0}, surface, row,
+                                        column);
+
+    require(hit && surface == 1 && row == 9 && column == 3,
+            "a hit on the right-hand surface did not name its own cell");
+}
+
 void test_ray_that_misses_the_surface_picks_nothing()
 {
     const std::vector<float> dB = finGrid(8);
@@ -217,6 +285,10 @@ int main()
         test_looking_down_onto_the_fin_picks_the_fin();
         test_fin_hides_the_floor_behind_it();
         test_ray_that_misses_the_surface_picks_nothing();
+        test_looking_down_on_a_stack_picks_the_top_layer();
+        test_looking_up_at_a_stack_picks_the_bottom_layer();
+        test_a_ray_through_the_gap_between_surfaces_picks_nothing();
+        test_a_narrow_surface_maps_back_to_its_own_cells();
         test_ray_through_the_centre_pixel_passes_through_the_target();
         test_pixel_right_of_centre_looks_towards_higher_frequency();
         test_hover_text_reads_absolute_frequency_time_and_power();

@@ -5,10 +5,12 @@
  */
 
 #include "spectrum3dpanel.h"
+#include "playbackclock.h"
 #include "spectrum3dview.h"
 
 #include <QApplication>
 #include <QComboBox>
+#include <QSlider>
 #include <QToolButton>
 #include <QCheckBox>
 #include <QElapsedTimer>
@@ -292,7 +294,7 @@ void test_hover_reports_the_cell_under_the_pointer()
     QLabel *label = hoverLabelOnceBuilt(fixture);
     auto *view = fixture.panel->findChild<Spectrum3DView *>();
 
-    emit view->hoverChanged(true, 0, 768);
+    emit view->hoverChanged(true, 0, 0, 768);
 
     require(label->text() == "+0.000250 MHz   0.256410 s   — dB",
             "the readout did not name the hovered cell's frequency, time and power");
@@ -303,9 +305,9 @@ void test_leaving_the_surface_clears_the_readout()
     Fixture fixture;
     QLabel *label = hoverLabelOnceBuilt(fixture);
     auto *view = fixture.panel->findChild<Spectrum3DView *>();
-    emit view->hoverChanged(true, 0, 768);
+    emit view->hoverChanged(true, 0, 0, 768);
 
-    emit view->hoverChanged(false, 0, 0);
+    emit view->hoverChanged(false, 0, 0, 0);
 
     require(label->text() == "—", "leaving the surface left a stale readout");
 }
@@ -318,7 +320,7 @@ void test_absolute_frequency_uses_the_override_centre()
 
     fixture.panel->setFrequencyOverride(900e6, true);
     fixture.panel->setAbsoluteFrequency(true);
-    emit view->hoverChanged(true, 0, 768);
+    emit view->hoverChanged(true, 0, 0, 768);
 
     require(label->text().startsWith("900.000250 MHz"),
             "absolute frequency did not add the override centre");
@@ -372,8 +374,8 @@ void test_hover_reports_the_point_for_the_2d_crosshair()
     auto *view = fixture.panel->findChild<Spectrum3DView *>();
     QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
 
-    emit view->hoverChanged(true, 0, 768);
-    emit view->hoverChanged(false, 0, 0);
+    emit view->hoverChanged(true, 0, 0, 768);
+    emit view->hoverChanged(false, 0, 0, 0);
 
     require(points.size() == 2, "the panel did not report the hovered point and its end");
     const QList<QVariant> hovered = points.at(0);
@@ -459,14 +461,142 @@ void test_refined_heights_move_the_marker()
     Spectrum3DView view;
     view.setPowerRange(-100, 0);
     view.setHeightScale(1.0f);
-    view.setGrid(2, 2, {-100.0f, -100.0f, -100.0f, -100.0f});
-    view.setMarkerCell(true, 0, 0);
+    view.setGrid(0, 2, 2, {-100.0f, -100.0f, -100.0f, -100.0f});
+    view.setMarkerCell(true, 0, 0, 0);
     const float before = view.axesScene().marker.y();
 
-    view.setCells({0.0f, 0.0f, 0.0f, 0.0f});
+    view.setCells(0, {0.0f, 0.0f, 0.0f, 0.0f});
 
     require(view.axesScene().hasMarker, "refining the heights dropped the marker");
     require(view.axesScene().marker.y() > before + 0.5f, "the marker stayed at the old height");
+}
+
+void test_switching_to_stacked_lowers_the_camera_and_back_restores_it()
+{
+    Spectrum3DView view;
+    view.setSurfaceCount(3);
+
+    view.setLayout(SpectrumLayout::Stacked);
+    const float stackedPitch = view.currentCamera().pitchDegrees;
+    view.setLayout(SpectrumLayout::SideBySide);
+
+    require(stackedPitch == stackedPitchDegrees, "switching to Stacked did not lower the camera");
+    require(view.currentCamera().pitchDegrees == SpectrumCamera().pitchDegrees,
+            "leaving Stacked did not return to the starting view");
+}
+
+void test_reset_while_stacked_keeps_the_stacked_view()
+{
+    Spectrum3DView view;
+    view.setSurfaceCount(2);
+    view.setLayout(SpectrumLayout::Stacked);
+    view.setLayout(SpectrumLayout::Stacked);
+
+    view.resetCamera();
+
+    require(view.currentCamera().pitchDegrees == stackedPitchDegrees, "Reset while stacked left the stacked view");
+}
+
+void test_a_taller_stack_is_framed_again()
+{
+    Spectrum3DView view;
+    view.resize(800, 600);
+    view.setSurfaceCount(3);
+    view.setLayout(SpectrumLayout::Stacked);
+
+    view.setHeightScale(1.0f);
+
+    require(std::abs(view.currentCamera().distance - stackedCamera(3, 1.0f, 800.0f / 600.0f).distance) < 1e-4f,
+            "raising the Height while stacked left the camera framing the shorter stack");
+}
+
+void test_side_by_side_gives_each_surface_its_own_slot()
+{
+    Spectrum3DView view;
+    view.setSurfaceCount(2);
+
+    view.setLayout(SpectrumLayout::SideBySide);
+
+    require(view.placement(1).boxMin.x() > view.placement(0).boxMax.x() + 0.05f,
+            "the second surface did not sit to the right of the first, with a gap");
+}
+
+void test_a_marker_on_one_surface_is_not_drawn_on_another()
+{
+    Spectrum3DView view;
+    view.setSurfaceCount(2);
+    view.setLayout(SpectrumLayout::Stacked);
+    view.setGrid(0, 2, 2, {-100.0f, -100.0f, -100.0f, -100.0f});
+    view.setGrid(1, 2, 2, {-100.0f, -100.0f, -100.0f, -100.0f});
+    view.setMarkerCell(true, 0, 1, 0);
+
+    view.setMarkerCell(true, 1, 1, 0);
+
+    require(view.axesScene(1).hasMarker && !view.axesScene(0).hasMarker,
+            "the marker was not on the second surface alone");
+}
+
+void hoverAt(Spectrum3DView *view, QPointF pixel)
+{
+    QMouseEvent move(QEvent::MouseMove, pixel, view->mapToGlobal(pixel), Qt::NoButton, Qt::NoButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(view, &move);
+}
+
+// The pixel a point of a placed surface projects to.
+QPointF pixelOf(const Spectrum3DView &view, int surface, QVector3D point)
+{
+    const QVector4D clip = view.currentCamera().viewProjection(float(view.width()) / view.height())
+        * view.placement(surface).model * QVector4D(point, 1.0f);
+    return {(clip.x() / clip.w() + 1.0) / 2.0 * view.width(), (1.0 - clip.y() / clip.w()) / 2.0 * view.height()};
+}
+
+void test_hovering_a_side_by_side_surface_names_it()
+{
+    QMainWindow window;
+    auto *view = new Spectrum3DView;
+    window.setCentralWidget(view);
+    window.resize(800, 600);
+    window.show();
+    settle(100);
+    view->setPowerRange(-100, 0);
+    view->setSurfaceCount(2);
+    view->setLayout(SpectrumLayout::SideBySide);
+    const std::vector<float> floor(16 * 16, -100.0f);
+    view->setGrid(0, 16, 16, floor);
+    view->setGrid(1, 16, 16, floor);
+    QSignalSpy hovers(view, &Spectrum3DView::hoverChanged);
+
+    hoverAt(view, pixelOf(*view, 1, {3.5f / 16, 0.0f, 9.5f / 16}));
+
+    require(hovers.count() >= 1 && hovers.last().at(0).toBool() && hovers.last().at(1).toInt() == 1,
+            "hovering the right-hand surface did not name it");
+    require(hovers.last().at(2).toInt() == 9 && hovers.last().at(3).toInt() == 3,
+            "hovering the right-hand surface did not name the cell under the pointer");
+}
+
+void test_single_hovers_and_draws_only_the_first_surface()
+{
+    QMainWindow window;
+    auto *view = new Spectrum3DView;
+    window.setCentralWidget(view);
+    window.resize(800, 600);
+    window.show();
+    settle(100);
+    view->setPowerRange(-100, 0);
+    view->setSurfaceCount(2);
+    view->setGrid(0, 16, 16, std::vector<float>(16 * 16, -100.0f));
+    // Higher than the first, so a pointer would meet it first if it were there.
+    view->setGrid(1, 16, 16, std::vector<float>(16 * 16, 0.0f));
+    QSignalSpy hovers(view, &Spectrum3DView::hoverChanged);
+
+    hoverAt(view, pixelOf(*view, 0, {0.5f, 0.0f, 0.5f}));
+
+    require(view->layout() == SpectrumLayout::Single && hovers.count() >= 1
+                && hovers.last().at(1).toInt() == 0,
+            "Single did not hover the first surface");
+    require(view->placement(1).model.isIdentity() && view->placement(0).model.isIdentity(),
+            "Single moved a surface off the unit square");
 }
 
 
@@ -535,6 +665,304 @@ struct PlaybackFixture : Fixture
 bool near(double value, double expected, double tolerance)
 {
     return std::abs(value - expected) <= tolerance;
+}
+
+// Channel A is loud throughout, B silent, and C loud from sample 50000.
+struct ThreeChannelFixture
+{
+    QMainWindow window;
+    Spectrum3DPanel *panel;
+    Spectrum3DView *view;
+    std::vector<std::shared_ptr<ToneFromSource>> sources;
+
+    ThreeChannelFixture()
+        : sources{std::make_shared<ToneFromSource>(2000000, 0), std::make_shared<ToneFromSource>(2000000, 2000000),
+                  std::make_shared<ToneFromSource>(2000000, 50000)}
+    {
+        panel = new Spectrum3DPanel(QStringLiteral("3D Spectrum"), &window);
+        panel->setChannels({{sources[0], QStringLiteral("A")},
+                            {sources[1], QStringLiteral("B")},
+                            {sources[2], QStringLiteral("C")}});
+        panel->setFFTSize(1024);
+        panel->setVisibleRange(0, 100000);
+        window.setCentralWidget(new QWidget);
+        window.addDockWidget(Qt::RightDockWidgetArea, panel);
+        window.show();
+        view = panel->findChild<Spectrum3DView *>();
+        require(waitFor([&] { return !panel->isBuilding(); }) && settle(300), "no grid was built");
+    }
+
+    QComboBox *layoutBox() const { return panel->findChild<QComboBox *>(QStringLiteral("spectrum3dLayout")); }
+    QComboBox *channelBox() const { return panel->findChild<QComboBox *>(QStringLiteral("spectrum3dChannel")); }
+
+    void waitUntilBuilt()
+    {
+        require(waitFor([&] { return !panel->isBuilding(); }) && settle(300), "the surfaces never finished");
+    }
+
+    // 0 Single, 1 Side by side, 2 Stacked.
+    void choose(int layout)
+    {
+        require(layoutBox() != nullptr, "the panel has no Layout control");
+        layoutBox()->setCurrentIndex(layout);
+        waitUntilBuilt();
+    }
+
+    QStringList labels() const
+    {
+        QStringList shown;
+        for (int surface = 0; surface < view->surfaceCount(); ++surface)
+            shown << view->axesScene(surface).channelLabel;
+        return shown;
+    }
+
+    void play(quint64 sample)
+    {
+        panel->setPlayhead(sample, true);
+        require(waitFor([&] { return !panel->isBuilding(); }), "a playing frame never finished");
+    }
+};
+
+void test_the_layout_control_offers_three_layouts_and_starts_single()
+{
+    ThreeChannelFixture fixture;
+
+    QComboBox *layouts = fixture.layoutBox();
+
+    require(layouts && layouts->count() == 3 && layouts->itemText(0) == "Single"
+                && layouts->itemText(1) == "Side by side" && layouts->itemText(2) == "Stacked",
+            "the Layout control did not offer Single, Side by side and Stacked");
+    require(layouts->currentIndex() == 0 && fixture.view->surfaceCount() == 1, "the panel did not start in Single");
+}
+
+void test_side_by_side_shows_every_channel_the_spectrogram_shows_in_order()
+{
+    ThreeChannelFixture fixture;
+
+    fixture.choose(1);
+
+    require(fixture.labels() == QStringList({"A", "B", "C"}), "Side by side did not show A, B and C in order");
+    require(fixture.view->layout() == SpectrumLayout::SideBySide, "the view was not laid out side by side");
+    require(!fixture.channelBox()->isVisible(), "the channel list stayed visible in Side by side");
+}
+
+void test_hiding_a_channel_rebuilds_nothing_for_the_others()
+{
+    ThreeChannelFixture fixture;
+    fixture.choose(1);
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
+
+    fixture.panel->setChannelVisible(1, false);
+    fixture.waitUntilBuilt();
+
+    require(fixture.labels() == QStringList({"A", "C"}), "hiding B did not leave A and C");
+    require(std::abs(fixture.view->placement(1).boxMax.x() - fixture.view->placement(1).boxMin.x() - 0.47f) < 1e-4f,
+            "the two remaining surfaces were not half the width less the gap");
+    require(requests.count() == 0, "hiding a channel rebuilt the channels still shown");
+
+    fixture.panel->setChannelVisible(1, true);
+    fixture.waitUntilBuilt();
+
+    require(fixture.labels() == QStringList({"A", "B", "C"}), "showing B again did not put it back in the middle");
+    // B's grid for this window was kept while it was hidden.
+    require(requests.count() == 0, "showing B again rebuilt a grid that was kept");
+}
+
+void test_stacked_cells_equal_single_builds_per_channel()
+{
+    std::vector<std::vector<float>> single;
+    {
+        ThreeChannelFixture singleFixture;
+        for (int channel = 0; channel < 3; ++channel) {
+            singleFixture.channelBox()->setCurrentIndex(channel);
+            singleFixture.waitUntilBuilt();
+            single.push_back(singleFixture.view->cells(0));
+        }
+    }
+    require(single[0] != single[1] && single[1] != single[2], "the three channels' grids were not distinct");
+    // A fresh panel, so Stacked builds its channels together rather than reusing Single's grids.
+    ThreeChannelFixture fixture;
+
+    fixture.choose(2);
+
+    require(fixture.view->surfaceCount() == 3, "Stacked did not show three surfaces");
+    for (int surface = 0; surface < 3; ++surface)
+        require(fixture.view->cells(surface) == single[static_cast<size_t>(surface)],
+                "a stacked surface's cells differed from that channel's Single build");
+    require(fixture.view->currentCamera().pitchDegrees == stackedPitchDegrees, "Stacked did not lower the camera");
+}
+
+// Silent, but its reads wait until the gate opens.
+class GatedSource : public SampleSource<std::complex<float>>
+{
+public:
+    explicit GatedSource(size_t length) : length(length) {}
+    std::atomic<bool> open{false};
+    std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t count) override
+    {
+        QElapsedTimer waited;
+        waited.start();
+        while (!open && waited.elapsed() < 10000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (start + count > length)
+            return nullptr;
+        return std::unique_ptr<std::complex<float>[]>(new std::complex<float>[count]());
+    }
+    size_t count() override { return length; }
+    double rate() override { return 1000.0; }
+    float relativeBandwidth() override { return 1.0f; }
+
+private:
+    size_t length;
+};
+
+void test_the_badge_waits_for_every_channel()
+{
+    ThreeChannelFixture fixture;
+    auto gated = std::make_shared<GatedSource>(2000000);
+    fixture.panel->setChannels({{fixture.sources[0], QStringLiteral("A")},
+                                {fixture.sources[1], QStringLiteral("B")},
+                                {gated, QStringLiteral("C")}});
+    fixture.waitUntilBuilt();
+    auto *badge = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dBadge"));
+    require(fixture.layoutBox() != nullptr, "the panel has no Layout control");
+
+    fixture.layoutBox()->setCurrentIndex(1);
+    settle(800);
+    const QString whileWaiting = badge->text();
+    gated->open = true;
+    fixture.waitUntilBuilt();
+
+    require(whileWaiting != "MAX HOLD", "the badge read MAX HOLD before every channel was built");
+    require(badge->text() == "MAX HOLD", "the badge did not reach MAX HOLD once every channel was built");
+}
+
+void test_fewer_channels_drop_the_surfaces_of_channels_gone()
+{
+    ThreeChannelFixture fixture;
+    fixture.choose(1);
+    fixture.panel->hide();
+    QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+
+    fixture.panel->setChannels({{fixture.sources[0], QStringLiteral("A")}});
+    fixture.panel->setAbsoluteFrequency(true);
+    emit fixture.view->hoverChanged(true, 2, 100, 768);
+
+    require(fixture.view->surfaceCount() == 1, "surfaces of channels that are gone stayed in the view");
+    require(readout->text() == "—" && points.count() >= 1 && !points.last().at(3).toBool(),
+            "a hover on a surface of a channel that is gone was read");
+}
+
+void test_the_layout_control_shows_only_with_several_channels()
+{
+    ThreeChannelFixture fixture;
+    require(fixture.layoutBox() && fixture.layoutBox()->isVisible(), "the Layout control was hidden with three channels");
+
+    fixture.panel->setChannels({{fixture.sources[0], QStringLiteral("A")}});
+
+    require(!fixture.layoutBox()->isVisible(), "the Layout control stayed visible with one channel");
+}
+
+// Whether anything is painted within a few pixels of a point.
+bool paintedNear(const QImage &image, QPointF point)
+{
+    for (int y = int(point.y()) - 4; y <= int(point.y()) + 4; ++y)
+        for (int x = int(point.x()) - 4; x <= int(point.x()) + 4; ++x)
+            if (image.rect().contains(x, y) && qAlpha(image.pixel(x, y)) > 0)
+                return true;
+    return false;
+}
+
+void test_the_shared_time_axis_stays_on_the_outer_edge_side_by_side()
+{
+    // Camera slightly left of centre: in a narrow surface's own space it looks to be on the right.
+    SpectrumCamera camera;
+    camera.yawDegrees = -10.0f;
+    require(camera.eye().x() > 0.1f && camera.eye().x() < 0.4f, "the camera was not slightly left of centre");
+    QMatrix4x4 model;
+    model.scale(0.293f, 1.0f, 1.0f);
+    SpectrumAxesScene scene;
+    scene.valid = true;
+    scene.axes = {0.0, 1.0, -500.0, 500.0, 10, 10};
+    scene.parts.frequency = false;
+    scene.parts.power = PowerScale::None;
+    Spectrum3DOverlay overlay(nullptr);
+    overlay.resize(800, 600);
+    const QMatrix4x4 viewProjection = camera.viewProjection(800.0f / 600.0f);
+    overlay.setCamera(viewProjection, camera.eye());
+    overlay.setScenes({scene}, {model});
+    QImage image(800, 600, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+
+    overlay.render(&image);
+
+    const auto pixelOfPoint = [&](QVector3D point) {
+        const QVector4D clip = viewProjection * model * QVector4D(point, 1.0f);
+        return QPointF((clip.x() / clip.w() + 1.0) / 2.0 * 800, (1.0 - clip.y() / clip.w()) / 2.0 * 600);
+    };
+    require(paintedNear(image, pixelOfPoint({0.0f, 0.0f, 0.5f})), "the time axis was not on the left (outer) edge");
+    require(!paintedNear(image, pixelOfPoint({1.0f, 0.0f, 0.5f})), "the time axis was drawn on the inner edge");
+}
+
+void test_hovering_the_third_surface_names_its_channel()
+{
+    ThreeChannelFixture fixture;
+    fixture.choose(1);
+    QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+
+    emit fixture.view->hoverChanged(true, 2, 100, 768);
+
+    require(readout->text().startsWith("C: +0.000250 MHz"), "the readout did not name channel C and its cell");
+    require(points.count() >= 1 && points.last().at(0).toInt() == 2 && points.last().at(3).toBool(),
+            "the 2D crosshair was not sent to channel C");
+}
+
+void test_spectrogram_hover_marks_the_matching_surface()
+{
+    ThreeChannelFixture fixture;
+    fixture.choose(1);
+
+    fixture.panel->showSpectrogramHover(2, 50000, 250.0, true);
+
+    require(fixture.view->axesScene(2).hasMarker && !fixture.view->axesScene(0).hasMarker,
+            "a hover on channel C in the spectrogram did not mark C's surface alone");
+}
+
+void test_playing_scrolls_every_channel()
+{
+    ThreeChannelFixture fixture;
+    std::vector<std::vector<float>> fresh;
+    for (int channel = 0; channel < 3; ++channel) {
+        fixture.channelBox()->setCurrentIndex(channel);
+        fixture.play(403000);
+        fresh.push_back(fixture.view->cells(0));
+    }
+    fixture.play(400000);
+    fixture.choose(1);
+
+    fixture.play(403000);
+
+    require(fixture.view->surfaceCount() == 3, "playing side by side did not show three surfaces");
+    for (int surface = 0; surface < 3; ++surface)
+        require(fixture.view->cells(surface) == fresh[static_cast<size_t>(surface)],
+                "a scrolled surface differed from a fresh build of its channel");
+}
+
+void test_back_to_single_shows_the_chosen_channel_and_the_starting_view()
+{
+    ThreeChannelFixture fixture;
+    fixture.channelBox()->setCurrentIndex(2);
+    fixture.waitUntilBuilt();
+    fixture.choose(2);
+
+    fixture.choose(0);
+
+    require(fixture.labels() == QStringList({"C"}), "Single did not show the channel list's selection");
+    require(fixture.view->currentCamera().pitchDegrees == SpectrumCamera().pitchDegrees,
+            "the camera did not return to the starting view");
+    require(fixture.channelBox()->isVisible(), "the channel list did not come back in Single");
 }
 
 void test_playing_shows_the_window_ending_at_the_playhead()
@@ -721,7 +1149,7 @@ void test_pausing_a_max_hold_surface_keeps_it_and_its_readout()
     fixture.play(560000);
     auto *view = fixture.panel->findChild<Spectrum3DView *>();
     auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
-    emit view->hoverChanged(true, 190, 768);
+    emit view->hoverChanged(true, 0, 190, 768);
     const QString before = readout->text();
     QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
 
@@ -819,21 +1247,25 @@ void test_speed_and_loop_choices_are_reported_and_set_quietly()
     PlaybackFixture fixture;
     QSignalSpy speeds(fixture.panel, &Spectrum3DPanel::speedChosen);
     QSignalSpy loops(fixture.panel, &Spectrum3DPanel::loopingChosen);
-    auto *speed = fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dSpeed"));
+    auto *speed = fixture.panel->findChild<QSlider *>(QStringLiteral("spectrum3dSpeed"));
+    auto *label = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dSpeedLabel"));
     auto *loop = fixture.panel->findChild<QCheckBox *>(QStringLiteral("spectrum3dLoop"));
-    require(speed && loop, "the panel had no speed list or Loop");
-    require(speed->currentText() == "1×" && speed->count() == 7, "the speeds were not the Periodogram's, at 1×");
+    require(speed && label && loop, "the panel had no speed slider or Loop");
+    require(label->text() == "1×" && speed->value() == playbackSpeedPosition(1.0),
+            "the speed slider did not start at 1×");
 
-    speed->setCurrentIndex(speed->findText("0.1×"));
+    speed->setValue(playbackSpeedPosition(0.1));
     loop->setChecked(true);
 
-    require(speeds.count() == 1 && speeds.last().at(0).toDouble() == 0.1, "choosing a speed was not reported");
+    require(speeds.count() == 1 && speeds.last().at(0).toDouble() == 0.1 && label->text() == "0.1×",
+            "choosing a speed was not reported and shown");
     require(loops.count() == 1 && loops.last().at(0).toBool(), "turning Loop on was not reported");
 
     fixture.panel->setSpeed(0.01);
     fixture.panel->setLooping(false);
 
-    require(speed->currentText() == "0.01×" && !loop->isChecked(), "speed or Loop set from elsewhere was not shown");
+    require(label->text() == "0.01×" && speed->value() == playbackSpeedPosition(0.01) && !loop->isChecked(),
+            "speed or Loop set from elsewhere was not shown");
     require(speeds.count() == 1 && loops.count() == 1, "a choice made elsewhere was reported back");
 }
 
@@ -960,13 +1392,42 @@ void test_double_clicking_the_floating_title_bar_maximizes_and_restores()
             "a second double-click did not restore the earlier size");
 }
 
+// The worker finishing is not the surface changing: the result still has to reach the main thread.
+void test_a_playing_frame_counts_as_building_until_it_is_shown()
+{
+    PlaybackFixture fixture;
+    fixture.play(400000);
+
+    fixture.panel->setFFTSize(256);
+    QThread::msleep(2000);
+
+    require(fixture.panel->isBuilding() || fixture.axes().columns == 256,
+            "a finished frame that was not shown yet did not count as building");
+}
+
+void test_a_grid_counts_as_building_until_it_is_shown()
+{
+    Fixture fixture;
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "no grid was built");
+    bool requested = false;
+    QObject::connect(fixture.panel, &Spectrum3DPanel::gridRequested, [&] { requested = true; });
+
+    fixture.panel->setVisibleRange(300000, 400000);
+    require(waitFor([&] { return requested; }), "the new window was never requested");
+    QThread::msleep(2000);
+
+    const auto &axes = fixture.panel->findChild<Spectrum3DView *>()->axesScene().axes;
+    require(fixture.panel->isBuilding() || near(axes.firstSeconds, 300.0, 1.0),
+            "a finished grid that was not shown yet did not count as building");
+}
+
 void test_a_still_pointer_reports_what_slides_under_it()
 {
     PlaybackFixture fixture;
     fixture.play(400000);
     auto *view = fixture.panel->findChild<Spectrum3DView *>();
     QSignalSpy points(fixture.panel, &Spectrum3DPanel::hoverPointChanged);
-    emit view->hoverChanged(true, 100, 768);
+    emit view->hoverChanged(true, 0, 100, 768);
     const quint64 before = points.last().at(1).toULongLong();
 
     fixture.play(410000);
@@ -1000,6 +1461,25 @@ int main(int argc, char **argv)
         test_spectrogram_hover_ending_clears_the_marker();
         test_readout_follows_the_spectrogram_point_into_a_new_grid();
         test_refined_heights_move_the_marker();
+        test_switching_to_stacked_lowers_the_camera_and_back_restores_it();
+        test_reset_while_stacked_keeps_the_stacked_view();
+        test_a_taller_stack_is_framed_again();
+        test_side_by_side_gives_each_surface_its_own_slot();
+        test_a_marker_on_one_surface_is_not_drawn_on_another();
+        test_hovering_a_side_by_side_surface_names_it();
+        test_single_hovers_and_draws_only_the_first_surface();
+        test_the_layout_control_offers_three_layouts_and_starts_single();
+        test_side_by_side_shows_every_channel_the_spectrogram_shows_in_order();
+        test_hiding_a_channel_rebuilds_nothing_for_the_others();
+        test_stacked_cells_equal_single_builds_per_channel();
+        test_the_badge_waits_for_every_channel();
+        test_hovering_the_third_surface_names_its_channel();
+        test_fewer_channels_drop_the_surfaces_of_channels_gone();
+        test_the_layout_control_shows_only_with_several_channels();
+        test_the_shared_time_axis_stays_on_the_outer_edge_side_by_side();
+        test_spectrogram_hover_marks_the_matching_surface();
+        test_playing_scrolls_every_channel();
+        test_back_to_single_shows_the_chosen_channel_and_the_starting_view();
         test_playing_shows_the_window_ending_at_the_playhead();
         test_a_tone_enters_at_the_front_and_moves_back();
         test_page_turns_while_playing_keep_the_window_on_the_playhead();
@@ -1009,6 +1489,8 @@ int main(int argc, char **argv)
         test_after_pausing_the_spectrogram_window_comes_back();
         test_a_hidden_panel_follows_from_where_playback_is_when_shown();
         test_a_still_pointer_reports_what_slides_under_it();
+        test_a_playing_frame_counts_as_building_until_it_is_shown();
+        test_a_grid_counts_as_building_until_it_is_shown();
         test_double_clicking_the_floating_title_bar_maximizes_and_restores();
         test_the_time_scrollbar_shows_the_window_within_the_recording();
         test_scrolling_the_scrollbar_centres_the_spectrogram_there();

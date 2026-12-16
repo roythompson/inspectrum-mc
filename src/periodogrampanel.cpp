@@ -10,7 +10,8 @@
 
 #include <QAction>
 #include <QCheckBox>
-#include <QComboBox>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -376,17 +377,21 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
     playButton->setObjectName(QStringLiteral("playButton"));
     playButton->setDefaultAction(play);
 
-    speedComboBox = new QComboBox(contents);
-    speedComboBox->setObjectName(QStringLiteral("playbackSpeedComboBox"));
-    speedComboBox->setToolTip(tr("Seconds of recording played per second; 1× is real time"));
-    for (double speed : playbackSpeeds)
-        speedComboBox->addItem(QString::number(speed) + QStringLiteral("×"), speed);
-    speedComboBox->setCurrentIndex(speedComboBox->findText(QStringLiteral("1×")));
-    connect(speedComboBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-            this, [this](int index) {
-                clock.setSpeed(speedComboBox->itemData(index).toDouble());
-                emit speedChanged(clock.currentSpeed());
-            });
+    speedSlider = new QSlider(Qt::Horizontal, contents);
+    speedSlider->setObjectName(QStringLiteral("playbackSpeedSlider"));
+    speedSlider->setToolTip(tr("Seconds of recording played per second, 0.001× to 4×; 1× is real time"));
+    speedSlider->setRange(0, playbackSpeedSteps);
+    speedSlider->setSingleStep(10);
+    speedSlider->setPageStep(100);
+    speedSlider->setFixedWidth(140);
+    speedLabel = new QLabel(contents);
+    speedLabel->setObjectName(QStringLiteral("playbackSpeedLabel"));
+    setSpeed(1.0);
+    connect(speedSlider, &QSlider::valueChanged, this, [this](int position) {
+        clock.setSpeed(playbackSpeedAt(position));
+        speedLabel->setText(QString::number(clock.currentSpeed()) + QStringLiteral("×"));
+        emit speedChanged(clock.currentSpeed());
+    });
 
     loopCheckBox = new QCheckBox(tr("Loop"), contents);
     loopCheckBox->setObjectName(QStringLiteral("loopCheckBox"));
@@ -402,7 +407,8 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
 
     auto transport = new QHBoxLayout;
     transport->addWidget(playButton);
-    transport->addWidget(speedComboBox);
+    transport->addWidget(speedSlider);
+    transport->addWidget(speedLabel);
     transport->addWidget(loopCheckBox);
     transport->addStretch(1);
     transport->addWidget(timeLabel);
@@ -618,9 +624,11 @@ void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString,
 
 void PeriodogramPanel::setSpeed(double speed)
 {
-    const int index = speedComboBox->findData(speed);
-    if (index >= 0)
-        speedComboBox->setCurrentIndex(index);
+    speed = std::min(std::max(speed, slowestPlaybackSpeed), fastestPlaybackSpeed);
+    clock.setSpeed(speed);
+    QSignalBlocker blocker(speedSlider);
+    speedSlider->setValue(playbackSpeedPosition(speed));
+    speedLabel->setText(QString::number(speed) + QStringLiteral("×"));
 }
 
 void PeriodogramPanel::setLooping(bool looping)

@@ -319,6 +319,8 @@ MainWindow::MainWindow()
             spectrum3DPanel, &Spectrum3DPanel::setPowerMin);
     connect(plots, &PlotView::channelColorTintsChanged,
             spectrum3DPanel, &Spectrum3DPanel::setChannelTints);
+    connect(dock, &SpectrogramControls::collectionChannelVisibilityChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setChannelVisible);
     connect(dock, &SpectrogramControls::absoluteFrequencyScaleChanged,
             spectrum3DPanel, &Spectrum3DPanel::setAbsoluteFrequency);
     connect(dock, &SpectrogramControls::frequencyOverrideChanged,
@@ -664,6 +666,10 @@ void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels
     for (const auto &channel : channels)
         spectrum3DChannels.push_back({channel.source, channel.label});
     spectrum3DPanel->setChannels(spectrum3DChannels);
+    for (std::size_t index = 0; index < channels.size(); ++index) {
+        const int channel = static_cast<int>(index);
+        spectrum3DPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
+    }
     spectrum3DPanel->toggleViewAction()->setEnabled(!channels.empty());
 #endif
 }

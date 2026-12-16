@@ -20,6 +20,7 @@
 #include "samplesource.h"
 #include "spectrum3daxes.h"
 #include "spectrumgrid.h"
+#include "spectrumlayout.h"
 #include "spectrumwaterfall.h"
 
 class QAction;
@@ -63,6 +64,8 @@ public slots:
     void setLooping(bool looping);
     // Marks the spectrogram's hovered point on the surface when it lies on the grid shown.
     void showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
+    // The spectrogram's channel checkboxes: Side by side and Stacked show the channels ticked there.
+    void setChannelVisible(int channel, bool visible);
 
 signals:
     // The panel's own playback controls; the playback itself runs elsewhere.
@@ -81,9 +84,19 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    // A surface on screen: the channel it shows, its grid and where that grid sits.
+    struct ShownSurface
+    {
+        int channel = -1;
+        SpectrumGrid grid;
+        SpectrumGridAxes axes;
+    };
+
+    QComboBox *layoutComboBox;
     QComboBox *channelComboBox;
     QAction *playAction;
-    QComboBox *speedComboBox;
+    QSlider *speedSlider;
+    QLabel *speedLabel;
     QCheckBox *loopCheckBox;
     QLabel *timeLabel;
     QScrollBar *timeScrollBar;
@@ -100,7 +113,7 @@ private:
     QTimer progressTimer;
     std::shared_ptr<Spectrum3DProgress> progress;
     bool previewShown = false;
-    QFutureWatcher<SpectrumGrid> watcher;
+    QFutureWatcher<std::vector<SpectrumGrid>> watcher;
     // While playing: the waterfall's layout, the rows on screen, and the frame being built.
     bool following = false;
     // As playback last reported, which the Play button shows.
@@ -110,11 +123,17 @@ private:
     WaterfallRows waterfallRows;
     bool waterfallRowsShown = false;
     WaterfallStep frameStep;
-    int frameChannel = -1;
+    std::vector<int> frameChannels;
     quint64 frameGeneration = 0;
-    QFutureWatcher<SpectrumGrid> frameWatcher;
+    QFutureWatcher<std::vector<SpectrumGrid>> frameWatcher;
+    // Set when a build starts, cleared when its result arrives: a watcher's future finishes
+    // before its finished signal reaches the main thread.
+    bool gridInFlight = false;
+    bool frameInFlight = false;
     std::shared_ptr<std::atomic<quint64>> generation;
     std::vector<Spectrum3DChannel> channels;
+    // As the spectrogram's channel checkboxes last reported.
+    std::vector<bool> channelVisible;
     QList<QColor> tints;
     // The range built: the spectrogram's window, or where playback paused.
     quint64 firstSample = 0;
@@ -128,12 +147,21 @@ private:
     bool absoluteFrequency = false;
     bool frequencyOverrideEnabled = false;
     double frequencyOverrideHz = 0.0;
-    // The grid on screen, the channel it came from, and where it sits.
-    SpectrumGrid shownGrid;
-    int shownChannel = -1;
-    int requestedChannel = -1;
-    SpectrumGridAxes shownAxes;
+    std::vector<ShownSurface> surfaces;
+    // Each channel's last paused build of builtFirst..builtLast at builtFftSize, and its rows done.
+    std::vector<SpectrumGrid> builtGrids;
+    std::vector<int> builtRowsDone;
+    quint64 builtFirst = 0;
+    quint64 builtLast = 0;
+    int builtFftSize = 0;
+    // The channels the running paused build is for, in the order of its results.
+    std::vector<int> requestedChannels;
+    // The window the running paused build is for; its results are kept only while it is still builtFirst..builtLast.
+    quint64 requestedFirst = 0;
+    quint64 requestedLast = 0;
+    int requestedFftSize = 0;
     // The cell the readout describes, or -1.
+    int readoutSurface = -1;
     int readoutRow = -1;
     int readoutColumn = -1;
     // The spectrogram's hovered point, mapped again onto each new grid.
@@ -155,11 +183,17 @@ private:
     void scrollTimeTo(int value);
     void requestFrame();
     void showFrame();
-    void showOnSurface(const SpectrumGrid &grid, int channel, bool keepHover);
-    void setBadge(const SpectrumGrid &grid, int rowsDone);
-    void setReadout(bool valid, int row, int column);
+    SpectrumLayout currentLayout() const;
+    void updateChannelBox();
+    // Single: the channel list's choice. Otherwise every channel the spectrogram shows, in order.
+    std::vector<int> wantedChannels() const;
+    std::vector<ShownSurface> builtSurfaces() const;
+    bool requestIsCurrent() const;
+    void showOnSurfaces(std::vector<ShownSurface> next, bool keepHover);
+    void updateBadge();
+    void setReadout(bool valid, int surface, int row, int column);
     void updateColormap();
     void updateAxes();
-    void showHover(bool valid, int row, int column);
-    QString cellReadout(int row, int column) const;
+    void showHover(bool valid, int surface, int row, int column);
+    QString cellReadout(int surface, int row, int column) const;
 };

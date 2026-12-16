@@ -50,7 +50,7 @@ void SpectrumCamera::orbit(float dxPixels, float dyPixels)
 
 void SpectrumCamera::zoom(float wheelSteps)
 {
-    distance = qBound(minimumDistance, distance * std::pow(0.85f, wheelSteps), maximumDistance);
+    distance = qBound(minimumDistance, distance * std::pow(0.85f, wheelSteps), farthestDistance);
 }
 
 void SpectrumCamera::pan(float dxPixels, float dyPixels, int viewportHeight)

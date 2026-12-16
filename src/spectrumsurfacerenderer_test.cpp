@@ -7,6 +7,7 @@
 #include "spectrogramcolormap.h"
 #include "spectrumcamera.h"
 #include "spectrumsurfacerenderer.h"
+#include "spectrumlayout.h"
 
 #include <QGuiApplication>
 #include <QImage>
@@ -88,6 +89,31 @@ public:
         QRhiResourceUpdateBatch *updates = rhi->nextResourceUpdateBatch();
         updates->readBackTexture({colour.get()}, &readback);
         commandBuffer->resourceUpdate(updates);
+        rhi->endOffscreenFrame();
+        QImage image(reinterpret_cast<const uchar *>(readback.data.constData()), imageSize,
+                     imageSize, QImage::Format_RGBA8888);
+        return image.copy();
+    }
+
+    // Several surfaces in one pass, each through its own model matrix.
+    QImage drawTogether(std::vector<SpectrumSurfaceRenderer *> renderers,
+                        const std::vector<QMatrix4x4> &models, const QMatrix4x4 &viewProjection)
+    {
+        for (SpectrumSurfaceRenderer *renderer : renderers)
+            renderer->initialize(rhi.get(), renderPass.get(), 1);
+        QRhiCommandBuffer *commandBuffer = nullptr;
+        rhi->beginOffscreenFrame(&commandBuffer);
+        QRhiResourceUpdateBatch *updates = rhi->nextResourceUpdateBatch();
+        for (size_t index = 0; index < renderers.size(); ++index)
+            renderers[index]->prepare(updates, rhi->clipSpaceCorrMatrix() * viewProjection * models[index]);
+        commandBuffer->beginPass(target.get(), background, {1.0f, 0}, updates);
+        for (SpectrumSurfaceRenderer *renderer : renderers)
+            renderer->draw(commandBuffer, target->pixelSize());
+        commandBuffer->endPass();
+        QRhiReadbackResult readback;
+        QRhiResourceUpdateBatch *readbacks = rhi->nextResourceUpdateBatch();
+        readbacks->readBackTexture({colour.get()}, &readback);
+        commandBuffer->resourceUpdate(readbacks);
         rhi->endOffscreenFrame();
         QImage image(reinterpret_cast<const uchar *>(readback.data.constData()), imageSize,
                      imageSize, QImage::Format_RGBA8888);
@@ -181,6 +207,28 @@ void test_power_raises_the_surface(OffscreenTarget &target)
             "a flat surface showed the block where only its height could put it");
 }
 
+
+void test_two_surfaces_share_one_pass_side_by_side(OffscreenTarget &target)
+{
+    SpectrumSurfaceRenderer left = blockRenderer(0.0f);
+    SpectrumSurfaceRenderer right = blockRenderer(0.0f);
+    const auto placements = surfacePlacements(SpectrumLayout::SideBySide, 2, 0.0f);
+    const QMatrix4x4 viewProjection = topDownCamera().viewProjection(1.0f);
+
+    const QImage image = target.drawTogether({&left, &right}, {placements[0].model, placements[1].model},
+                                             viewProjection);
+    left.releaseResources();
+    right.releaseResources();
+
+    const QRgb strongest = spectrogramColormap(QColor())[0];
+    require(near(target.pixelAt(image, viewProjection, placements[0].model.map(QVector3D(0.5f, 0, 0.5f))), strongest),
+            "the left surface's block was missing: the second draw cleared the first");
+    require(near(target.pixelAt(image, viewProjection, placements[1].model.map(QVector3D(0.5f, 0, 0.5f))), strongest),
+            "the right surface's block was missing");
+    require(near(target.pixelAt(image, viewProjection, QVector3D(0.5f, 0, 0.5f)), background.rgb()),
+            "the gap between the surfaces was not empty");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -196,6 +244,7 @@ int main(int argc, char **argv)
         test_power_max_is_painted_the_strongest_colour(target);
         test_power_min_is_painted_the_weakest_colour(target);
         test_power_raises_the_surface(target);
+        test_two_surfaces_share_one_pass_side_by_side(target);
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

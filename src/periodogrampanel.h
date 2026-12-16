@@ -22,7 +22,7 @@
 
 class QAction;
 class QCheckBox;
-class QComboBox;
+class QSlider;
 class QLabel;
 class QSpinBox;
 class PeriodogramPlot;
@@ -131,7 +131,8 @@ protected:
 
 private:
     QAction *play;
-    QComboBox *speedComboBox;
+    QSlider *speedSlider;
+    QLabel *speedLabel;
     QCheckBox *loopCheckBox;
     QSpinBox *averageSpinBox;
     QCheckBox *maxHoldCheckBox;

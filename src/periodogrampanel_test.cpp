@@ -5,11 +5,13 @@
  */
 
 #include "periodogrampanel.h"
+#include "playbackclock.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QSlider>
 #include <QImage>
 #include <QLabel>
 #include <QMainWindow>
@@ -167,11 +169,13 @@ void test_speed_slows_playback()
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
     panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
                       1000.0);
-    auto speed = panel.findChild<QComboBox *>("playbackSpeedComboBox");
-    require(speed != nullptr && speed->currentText() == "1×",
-            "playback speed did not default to real time");
+    auto speed = panel.findChild<QSlider *>("playbackSpeedSlider");
+    auto label = panel.findChild<QLabel *>("playbackSpeedLabel");
+    require(speed != nullptr && label != nullptr && label->text() == "1×"
+                && speed->value() == playbackSpeedPosition(1.0),
+            "playback speed did not default to real time on a slider");
 
-    speed->setCurrentIndex(speed->findText("0.01×"));
+    speed->setValue(playbackSpeedPosition(0.01));
     panel.playAction()->trigger();
     panel.advanceBy(1.0);
 
@@ -188,9 +192,25 @@ void test_speed_set_from_elsewhere_drives_playback()
     panel.playAction()->trigger();
     panel.advanceBy(1.0);
 
-    require(panel.findChild<QComboBox *>("playbackSpeedComboBox")->currentText() == "0.1×",
+    require(panel.findChild<QLabel *>("playbackSpeedLabel")->text() == "0.1×"
+                && panel.findChild<QSlider *>("playbackSpeedSlider")->value() == playbackSpeedPosition(0.1),
             "a speed set from elsewhere was not shown");
     require(panel.position() == 100, "0.1x set from elsewhere did not move 100 samples in a second");
+}
+
+void test_a_dragged_speed_between_the_old_steps_drives_playback()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
+                      1000.0);
+
+    panel.findChild<QSlider *>("playbackSpeedSlider")->setValue(713);
+    panel.playAction()->trigger();
+    panel.advanceBy(1.0);
+
+    require(panel.findChild<QLabel *>("playbackSpeedLabel")->text() == "0.37×",
+            "the label did not show the dragged speed");
+    require(panel.position() == 370, "0.37x did not move 370 samples in a second");
 }
 
 void test_choosing_a_speed_or_loop_is_reported()
@@ -200,9 +220,9 @@ void test_choosing_a_speed_or_loop_is_reported()
     bool reportedLooping = false;
     QObject::connect(&panel, &PeriodogramPanel::speedChanged, [&](double speed) { reportedSpeed = speed; });
     QObject::connect(&panel, &PeriodogramPanel::loopingChanged, [&](bool looping) { reportedLooping = looping; });
-    auto speed = panel.findChild<QComboBox *>("playbackSpeedComboBox");
+    auto speed = panel.findChild<QSlider *>("playbackSpeedSlider");
 
-    speed->setCurrentIndex(speed->findText("0.01×"));
+    speed->setValue(playbackSpeedPosition(0.01));
     panel.findChild<QCheckBox *>("loopCheckBox")->setChecked(true);
 
     require(reportedSpeed == 0.01, "choosing a speed was not reported");
@@ -582,6 +602,7 @@ int main(int argc, char **argv)
         test_speed_slows_playback();
         test_playback_stops_at_the_end_unless_looping();
         test_speed_set_from_elsewhere_drives_playback();
+        test_a_dragged_speed_between_the_old_steps_drives_playback();
         test_choosing_a_speed_or_loop_is_reported();
         test_looping_set_from_elsewhere_wraps_playback();
         test_time_label_shows_the_hovered_sample_while_paused();

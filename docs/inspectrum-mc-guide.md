@@ -295,7 +295,7 @@ While the panel is open, a white playhead line is drawn on the spectrogram.
 | Control | Effect |
 |---|---|
 | **Play** / **Pause** (`Space`) | Starts or stops playback. Pressing `Space` while the panel is closed opens it. Playing from the last sample starts again from the beginning. |
-| Speed | Seconds of recording played per second. **1×** is real time; 0.1×, 0.01× and 0.001× slow it down, and 2× and 4× speed it up. |
+| Speed slider | Seconds of recording played per second, shown beside the slider. **1×** is real time; drag left down to 0.001× or right up to 4×. The scale is logarithmic, so each step changes the speed by the same proportion. |
 | **Loop** | Continues from the start when playback reaches the end. Without it, playback stops on the last sample. |
 | **Average** | The number of consecutive FFTs around the playhead whose power is averaged. |
 | **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. **Reset** restarts it from the current spectrum. |
@@ -347,7 +347,23 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   moment after you stop. It uses the spectrogram's FFT size, **Power min** and
   **Power max** (Power max is the top of the surface and Power min the floor),
   and the channel's tint when overlay colors are on.
-- With several channels, choose one from the list at the top left.
+- With several channels, **Layout** at the top left chooses how they're shown:
+  - **Single** shows one channel, chosen from the list beside it.
+  - **Side by side** shows every channel shown in the spectrogram (ticked in
+    the Controls dock), left to right in channel order, with a gap between
+    them. Each has its own frequency axis; the time axis and dB scale are
+    drawn once.
+  - **Stacked** shows the same channels as layers, the first on top, spaced so
+    that peaks never reach the layer above. The camera drops to look across
+    the layers; **Reset view** returns to that view. The bottom layer carries
+    the frequency and time axes, and each layer shows its Power min and max.
+
+  In both, each surface is labeled with its channel, ticking or unticking a
+  channel in the Controls dock adds or removes its surface, and hovering a
+  surface reads that channel's cell, its name first. The badge reads MAX HOLD
+  only when every channel shown has every FFT. While playing, every channel
+  keeps 16 FFTs per row, so with many channels the surfaces may update less
+  often.
 - Axis labels show frequency along the front edge, time along the side edge
   and a dB scale at the corner. They move to whichever edges face you as you
   orbit. Frequencies are absolute or relative to match the spectrogram's
@@ -376,7 +392,7 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   using all but one of the computer's cores, and the badge counts the rows done
   (**SAMPLED 37%**) until it reads MAX HOLD. On a recent multi-core Mac the
   whole of a 3-second, 61.44 MS/s recording takes under a second.
-- The row under the panel's controls has the same **Play** / **Pause**, speed,
+- The row under the panel's controls has the same **Play** / **Pause**, speed slider,
   **Loop** and playhead time as the Periodogram. Both rows control the one
   playback and show each other's changes; Play here doesn't open the Periodogram.
 - While playback runs, the surface follows the playhead instead of

@@ -8,13 +8,16 @@
 
 #include <QPoint>
 #include <QRhiWidget>
+#include <memory>
 #include <vector>
 
 #include "spectrum3doverlay.h"
 #include "spectrumcamera.h"
+#include "spectrumlayout.h"
 #include "spectrumsurfacerenderer.h"
 
 // Drag to orbit, Shift+drag or right-drag to pan, wheel to zoom, double-click to reset.
+// Draws one surface per channel shown, placed by the layout.
 class Spectrum3DView : public QRhiWidget
 {
     Q_OBJECT
@@ -22,22 +25,31 @@ class Spectrum3DView : public QRhiWidget
 public:
     explicit Spectrum3DView(QWidget *parent = nullptr);
 
-    void setGrid(int rows, int columns, const std::vector<float> &dB);
+    // Switching into or out of Stacked moves the camera to that layout's starting view.
+    void setLayout(SpectrumLayout layout);
+    void setSurfaceCount(int count);
+    void setGrid(int surface, int rows, int columns, const std::vector<float> &dB);
     // New heights for the grid already shown, keeping the hover.
-    void setCells(const std::vector<float> &dB);
-    void setAxes(const SpectrumGridAxes &axes, bool signedFrequency);
+    void setCells(int surface, const std::vector<float> &dB);
+    void setColormap(int surface, const std::array<QRgb, 256> &colormap);
+    void setChannelLabel(int surface, const QString &label);
+    void setAxes(int surface, const SpectrumGridAxes &axes, bool signedFrequency);
     void setPowerRange(int powerMin, int powerMax);
-    void setColormap(const std::array<QRgb, 256> &colormap);
     void setHeightScale(float heightScale);
     void resetCamera();
-    void setChannelLabel(const QString &label);
     // Marks a cell without reporting it as hovered, for a point hovered elsewhere.
-    void setMarkerCell(bool visible, int row, int column);
-    const SpectrumAxesScene &axesScene() const { return scene; }
+    void setMarkerCell(bool visible, int surface, int row, int column);
+
+    SpectrumLayout layout() const { return currentLayout; }
+    int surfaceCount() const { return static_cast<int>(surfaces.size()); }
+    const SurfacePlacement &placement(int surface) const { return placements[static_cast<size_t>(surface)]; }
+    const std::vector<float> &cells(int surface) const { return surfaces[static_cast<size_t>(surface)].dB; }
+    const SpectrumCamera &currentCamera() const { return camera; }
+    const SpectrumAxesScene &axesScene(int surface = 0) const { return scenes[static_cast<size_t>(surface)]; }
 
 signals:
-    // The cell under the pointer; valid is false when the pointer is off the surface.
-    void hoverChanged(bool valid, int row, int column);
+    // The cell under the pointer; valid is false when the pointer is off every surface.
+    void hoverChanged(bool valid, int surface, int row, int column);
     // Alt+wheel over the surface: steps through time, positive for later.
     void timeScrolled(double steps);
 
@@ -53,18 +65,35 @@ protected:
     void leaveEvent(QEvent *event) override;
 
 private:
-    SpectrumSurfaceRenderer renderer;
+    struct Surface
+    {
+        int rows = 0;
+        int columns = 0;
+        std::vector<float> dB;
+        std::unique_ptr<SpectrumSurfaceRenderer> renderer;
+        bool initialized = false;
+    };
+
+    std::vector<Surface> surfaces;
+    std::vector<SurfacePlacement> placements;
+    // One per surface; the shared fields (axes, power, height) are kept the same in all.
+    std::vector<SpectrumAxesScene> scenes;
+    SpectrumLayout currentLayout = SpectrumLayout::Single;
     SpectrumCamera camera;
     Spectrum3DOverlay *overlay;
-    SpectrumAxesScene scene;
-    int rows = 0;
-    int columns = 0;
-    std::vector<float> dB;
+    float heightScale = 0.3f;
+    int powerMin = -100;
+    int powerMax = 0;
     QPoint lastPointer;
     bool hovering = false;
 
+    // Single draws only the first surface.
+    int shownCount() const;
     float aspect() const;
     void cameraChanged();
+    void updatePlacements();
+    void updateOverlay();
+    SpectrumHeightField heightField(int surface) const;
     void updateHover(QPointF pixel);
     void clearHover();
 };

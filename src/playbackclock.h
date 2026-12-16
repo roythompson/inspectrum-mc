@@ -10,8 +10,26 @@
 #include <cmath>
 #include <cstdint>
 
-// The speeds playback offers, fastest first; 1 is real time.
-constexpr double playbackSpeeds[] = {4.0, 2.0, 1.0, 0.5, 0.1, 0.01, 0.001};
+// The speed slider runs on a log scale from slowestPlaybackSpeed to fastestPlaybackSpeed; 1 is real time.
+constexpr double slowestPlaybackSpeed = 0.001;
+constexpr double fastestPlaybackSpeed = 4.0;
+constexpr int playbackSpeedSteps = 1000;
+
+// Rounded to two significant figures, so the label reads 0.37× and the old speeds land exactly.
+inline double playbackSpeedAt(int position)
+{
+    const double fraction = std::min(std::max(position, 0), playbackSpeedSteps) / double(playbackSpeedSteps);
+    const double raw = slowestPlaybackSpeed * std::pow(fastestPlaybackSpeed / slowestPlaybackSpeed, fraction);
+    const double scale = std::pow(10.0, 1.0 - std::floor(std::log10(raw) + 1e-9));
+    return std::round(raw * scale) / scale;
+}
+
+inline int playbackSpeedPosition(double speed)
+{
+    const double clamped = std::min(std::max(speed, slowestPlaybackSpeed), fastestPlaybackSpeed);
+    return static_cast<int>(std::lround(playbackSpeedSteps * std::log(clamped / slowestPlaybackSpeed)
+                                        / std::log(fastestPlaybackSpeed / slowestPlaybackSpeed)));
+}
 
 // The playhead's sample position; at speed 1 it moves one second of samples
 // per second of wall time.

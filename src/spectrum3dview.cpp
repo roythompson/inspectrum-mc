@@ -15,85 +15,173 @@ Spectrum3DView::Spectrum3DView(QWidget *parent) : QRhiWidget(parent)
     setFocusPolicy(Qt::ClickFocus);
     setMouseTracking(true);
     overlay = new Spectrum3DOverlay(this);
+    setSurfaceCount(1);
     cameraChanged();
 }
 
-void Spectrum3DView::setGrid(int newRows, int newColumns, const std::vector<float> &newDb)
+void Spectrum3DView::setLayout(SpectrumLayout layout)
 {
-    rows = newRows;
-    columns = newColumns;
-    dB = newDb;
-    renderer.setGrid(rows, columns, dB);
+    if (layout == currentLayout)
+        return;
+    const bool stackedChanged = (layout == SpectrumLayout::Stacked) != (currentLayout == SpectrumLayout::Stacked);
+    currentLayout = layout;
+    updatePlacements();
+    if (stackedChanged)
+        resetCamera();
     clearHover();
     update();
 }
 
-void Spectrum3DView::setCells(const std::vector<float> &newDb)
+void Spectrum3DView::setSurfaceCount(int count)
 {
-    dB = newDb;
-    renderer.setGrid(rows, columns, dB);
+    count = std::max(1, count);
+    if (count == surfaceCount())
+        return;
+    surfaces.resize(static_cast<size_t>(count));
+    scenes.resize(static_cast<size_t>(count));
+    for (Surface &surface : surfaces) {
+        if (!surface.renderer) {
+            surface.renderer = std::make_unique<SpectrumSurfaceRenderer>();
+            surface.renderer->setPowerRange(powerMin, powerMax);
+            surface.renderer->setHeightScale(heightScale);
+        }
+    }
+    for (SpectrumAxesScene &scene : scenes) {
+        scene.powerMin = powerMin;
+        scene.powerMax = powerMax;
+        scene.heightScale = heightScale;
+    }
+    const bool stacked = currentLayout == SpectrumLayout::Stacked;
+    updatePlacements();
+    if (stacked)
+        resetCamera();
+    clearHover();
+    update();
+}
+
+void Spectrum3DView::setGrid(int surface, int newRows, int newColumns, const std::vector<float> &newDb)
+{
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    Surface &target = surfaces[static_cast<size_t>(surface)];
+    target.rows = newRows;
+    target.columns = newColumns;
+    target.dB = newDb;
+    target.renderer->setGrid(newRows, newColumns, target.dB);
+    clearHover();
+    update();
+}
+
+void Spectrum3DView::setCells(int surface, const std::vector<float> &newDb)
+{
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    Surface &target = surfaces[static_cast<size_t>(surface)];
+    target.dB = newDb;
+    target.renderer->setGrid(target.rows, target.columns, target.dB);
+    SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
     if (scene.hasMarker) {
-        const SpectrumHeightField field{rows, columns, dB.data(), scene.powerMin, scene.powerMax,
-                                        scene.heightScale};
-        scene.marker.setY(field.heightAt(scene.marker.x(), scene.marker.z()));
-        overlay->setScene(scene);
+        scene.marker.setY(heightField(surface).heightAt(scene.marker.x(), scene.marker.z()));
+        updateOverlay();
     }
     update();
 }
 
-void Spectrum3DView::setAxes(const SpectrumGridAxes &axes, bool signedFrequency)
+void Spectrum3DView::setColormap(int surface, const std::array<QRgb, 256> &colormap)
 {
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    surfaces[static_cast<size_t>(surface)].renderer->setColormap(colormap);
+    update();
+}
+
+void Spectrum3DView::setChannelLabel(int surface, const QString &label)
+{
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    scenes[static_cast<size_t>(surface)].channelLabel = label;
+    updateOverlay();
+}
+
+void Spectrum3DView::setAxes(int surface, const SpectrumGridAxes &axes, bool signedFrequency)
+{
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
     scene.valid = axes.rows > 0;
     scene.axes = axes;
     scene.signedFrequency = signedFrequency;
-    overlay->setScene(scene);
+    updateOverlay();
 }
 
-void Spectrum3DView::setPowerRange(int powerMin, int powerMax)
+void Spectrum3DView::setPowerRange(int newPowerMin, int newPowerMax)
 {
-    renderer.setPowerRange(powerMin, powerMax);
-    scene.powerMin = powerMin;
-    scene.powerMax = powerMax;
-    overlay->setScene(scene);
+    powerMin = newPowerMin;
+    powerMax = newPowerMax;
+    for (Surface &surface : surfaces)
+        surface.renderer->setPowerRange(powerMin, powerMax);
+    for (SpectrumAxesScene &scene : scenes) {
+        scene.powerMin = powerMin;
+        scene.powerMax = powerMax;
+    }
+    updateOverlay();
     update();
 }
 
-void Spectrum3DView::setColormap(const std::array<QRgb, 256> &colormap)
+void Spectrum3DView::setHeightScale(float newHeightScale)
 {
-    renderer.setColormap(colormap);
-    update();
-}
-
-void Spectrum3DView::setHeightScale(float heightScale)
-{
-    renderer.setHeightScale(heightScale);
-    scene.heightScale = heightScale;
-    overlay->setScene(scene);
+    heightScale = newHeightScale;
+    for (Surface &surface : surfaces)
+        surface.renderer->setHeightScale(heightScale);
+    for (SpectrumAxesScene &scene : scenes)
+        scene.heightScale = heightScale;
+    updatePlacements();
+    if (currentLayout == SpectrumLayout::Stacked)
+        resetCamera();
     update();
 }
 
 void Spectrum3DView::resetCamera()
 {
-    camera.reset();
+    if (currentLayout == SpectrumLayout::Stacked && surfaceCount() > 1)
+        camera = stackedCamera(surfaceCount(), heightScale, aspect());
+    else
+        camera.reset();
     cameraChanged();
 }
 
 void Spectrum3DView::initialize(QRhiCommandBuffer *)
 {
-    renderer.initialize(rhi(), renderTarget()->renderPassDescriptor(), sampleCount());
+    for (Surface &surface : surfaces)
+        surface.initialized = false;
     setToolTip(tr("Rendering with %1").arg(QString::fromLatin1(rhi()->backendName())));
 }
 
 void Spectrum3DView::render(QRhiCommandBuffer *commandBuffer)
 {
-    renderer.render(commandBuffer, renderTarget(),
-                    rhi()->clipSpaceCorrMatrix() * camera.viewProjection(aspect()),
-                    palette().color(QPalette::Window).darker(160));
+    QRhiResourceUpdateBatch *updates = rhi()->nextResourceUpdateBatch();
+    const QMatrix4x4 viewProjection = rhi()->clipSpaceCorrMatrix() * camera.viewProjection(aspect());
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+        Surface &surface = surfaces[index];
+        if (!surface.initialized) {
+            surface.renderer->initialize(rhi(), renderTarget()->renderPassDescriptor(), sampleCount());
+            surface.initialized = true;
+        }
+        surface.renderer->prepare(updates, viewProjection * placements[index].model);
+    }
+    commandBuffer->beginPass(renderTarget(), palette().color(QPalette::Window).darker(160), {1.0f, 0},
+                             updates);
+    for (int index = 0; index < shownCount(); ++index)
+        surfaces[static_cast<size_t>(index)].renderer->draw(commandBuffer, renderTarget()->pixelSize());
+    commandBuffer->endPass();
 }
 
 void Spectrum3DView::releaseResources()
 {
-    renderer.releaseResources();
+    for (Surface &surface : surfaces) {
+        surface.renderer->releaseResources();
+        surface.initialized = false;
+    }
 }
 
 void Spectrum3DView::resizeEvent(QResizeEvent *event)
@@ -153,6 +241,11 @@ void Spectrum3DView::leaveEvent(QEvent *event)
     clearHover();
 }
 
+int Spectrum3DView::shownCount() const
+{
+    return currentLayout == SpectrumLayout::Single ? 1 : surfaceCount();
+}
+
 float Spectrum3DView::aspect() const
 {
     return height() > 0 ? float(width()) / height() : 1.0f;
@@ -161,57 +254,89 @@ float Spectrum3DView::aspect() const
 void Spectrum3DView::cameraChanged()
 {
     overlay->setCamera(camera.viewProjection(aspect()), camera.eye());
+    // Which surface carries the shared time axis depends on the side the camera is on.
+    updateOverlay();
     update();
+}
+
+void Spectrum3DView::updatePlacements()
+{
+    placements = surfacePlacements(currentLayout, surfaceCount(), heightScale);
+    // Single places one surface; the rest still need a placement for prepare(), though they aren't drawn.
+    placements.resize(surfaces.size(), SurfacePlacement());
+    updateOverlay();
+}
+
+void Spectrum3DView::updateOverlay()
+{
+    const bool eyeOnLeft = camera.eye().x() < 0.5f;
+    const int shown = shownCount();
+    std::vector<SpectrumAxesScene> shownScenes;
+    std::vector<QMatrix4x4> models;
+    for (int index = 0; index < shown && index < static_cast<int>(placements.size()); ++index) {
+        scenes[static_cast<size_t>(index)].parts = axesPartsFor(currentLayout, index, shown, eyeOnLeft);
+        shownScenes.push_back(scenes[static_cast<size_t>(index)]);
+        models.push_back(placements[static_cast<size_t>(index)].model);
+    }
+    overlay->setScenes(shownScenes, models);
+}
+
+SpectrumHeightField Spectrum3DView::heightField(int surface) const
+{
+    const Surface &source = surfaces[static_cast<size_t>(surface)];
+    return {source.rows, source.columns, source.dB.data(), powerMin, powerMax, heightScale};
 }
 
 void Spectrum3DView::updateHover(QPointF pixel)
 {
-    if (rows < 2 || columns < 2 || width() <= 0 || height() <= 0) {
+    if (width() <= 0 || height() <= 0) {
         clearHover();
         return;
     }
     QVector3D origin;
     QVector3D direction;
     rayThroughPixel(camera.viewProjection(aspect()), size(), pixel, origin, direction);
-    const SpectrumHeightField field{rows, columns, dB.data(), scene.powerMin, scene.powerMax,
-                                    scene.heightScale};
+    const int shown = shownCount();
+    std::vector<PlacedHeightField> placed;
+    for (int index = 0; index < shown; ++index)
+        placed.push_back({heightField(index), placements[static_cast<size_t>(index)].model});
+    int surface = 0;
     int row = 0;
     int column = 0;
-    if (!pickSurfaceCell(field, origin, direction, row, column)) {
+    if (!pickAcrossSurfaces(placed, origin, direction, surface, row, column)) {
         clearHover();
         return;
     }
-    setMarkerCell(true, row, column);
+    setMarkerCell(true, surface, row, column);
     hovering = true;
-    emit hoverChanged(true, row, column);
+    emit hoverChanged(true, surface, row, column);
 }
 
-void Spectrum3DView::setMarkerCell(bool visible, int row, int column)
+void Spectrum3DView::setMarkerCell(bool visible, int surface, int row, int column)
 {
-    scene.hasMarker = visible && row >= 0 && row < rows && column >= 0 && column < columns
-        && rows >= 2 && columns >= 2;
-    if (scene.hasMarker) {
-        const SpectrumHeightField field{rows, columns, dB.data(), scene.powerMin, scene.powerMax,
-                                        scene.heightScale};
-        const float x = (column + 0.5f) / columns;
-        const float z = (row + 0.5f) / rows;
-        scene.marker = QVector3D(x, field.heightAt(x, z), z);
+    for (SpectrumAxesScene &scene : scenes)
+        scene.hasMarker = false;
+    if (visible && surface >= 0 && surface < surfaceCount()) {
+        const Surface &target = surfaces[static_cast<size_t>(surface)];
+        SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
+        scene.hasMarker = row >= 0 && row < target.rows && column >= 0 && column < target.columns
+            && target.rows >= 2 && target.columns >= 2;
+        if (scene.hasMarker) {
+            const float x = (column + 0.5f) / target.columns;
+            const float z = (row + 0.5f) / target.rows;
+            scene.marker = QVector3D(x, heightField(surface).heightAt(x, z), z);
+        }
     }
-    overlay->setScene(scene);
+    updateOverlay();
 }
 
 void Spectrum3DView::clearHover()
 {
-    scene.hasMarker = false;
-    overlay->setScene(scene);
+    for (SpectrumAxesScene &scene : scenes)
+        scene.hasMarker = false;
+    updateOverlay();
     if (hovering) {
         hovering = false;
-        emit hoverChanged(false, 0, 0);
+        emit hoverChanged(false, 0, 0, 0);
     }
-}
-
-void Spectrum3DView::setChannelLabel(const QString &label)
-{
-    scene.channelLabel = label;
-    overlay->setScene(scene);
 }

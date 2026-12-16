@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "axisformat.h"
 
@@ -187,4 +188,31 @@ QString spectrumHoverText(const SpectrumGridAxes &axes, int row, int column, flo
     const QString power = std::isfinite(dB) ? QString::number(dB, 'f', 1) : QStringLiteral("—");
     return QStringLiteral("%1 MHz   %2 s   %3 dB")
         .arg(frequency, QString::number(axes.timeAtRow(row), 'f', 6), power);
+}
+
+bool pickAcrossSurfaces(const std::vector<PlacedHeightField> &surfaces, QVector3D origin,
+                        QVector3D direction, int &surface, int &row, int &column)
+{
+    float nearest = std::numeric_limits<float>::max();
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+        const PlacedHeightField &placed = surfaces[index];
+        bool invertible = false;
+        const QMatrix4x4 toSurface = placed.model.inverted(&invertible);
+        int hitRow = 0;
+        int hitColumn = 0;
+        if (!invertible
+            || !pickSurfaceCell(placed.field, toSurface.map(origin), toSurface.mapVector(direction), hitRow,
+                                hitColumn))
+            continue;
+        const float x = (hitColumn + 0.5f) / placed.field.columns;
+        const float z = (hitRow + 0.5f) / placed.field.rows;
+        const float distance = (placed.model.map(QVector3D(x, placed.field.heightAt(x, z), z)) - origin).length();
+        if (distance < nearest) {
+            nearest = distance;
+            surface = static_cast<int>(index);
+            row = hitRow;
+            column = hitColumn;
+        }
+    }
+    return nearest < std::numeric_limits<float>::max();
 }

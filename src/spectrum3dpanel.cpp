@@ -21,6 +21,8 @@
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
+#include <thread>
+#include <system_error>
 #include <cmath>
 #include <mutex>
 
@@ -35,20 +37,31 @@ constexpr int rebuildDelayMs = 150;
 constexpr int progressIntervalMs = 100;
 const int maxRows = SpectrumGridRequest().maxRows;
 
+bool isMaxHold(const SpectrumGrid &grid)
+{
+    return grid.complete && !grid.sampled && grid.rows > 0;
 }
 
-// What a build has finished so far: its preview, with the rows the full build has replaced.
+}
+
+// What a build has finished so far, per channel built: its preview, with the rows the full build has replaced.
 struct Spectrum3DProgress
 {
     std::mutex mutex;
-    SpectrumGrid grid;
-    int rowsDone = 0;
+    std::vector<SpectrumGrid> grids;
+    std::vector<int> rowsDone;
     bool changed = false;
 };
 
 Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     : QDockWidget(title, parent), generation(std::make_shared<std::atomic<quint64>>(0))
 {
+    layoutComboBox = new QComboBox;
+    layoutComboBox->setObjectName(QStringLiteral("spectrum3dLayout"));
+    layoutComboBox->addItems({tr("Single"), tr("Side by side"), tr("Stacked")});
+    layoutComboBox->setToolTip(tr("Show one channel, or every channel shown in the spectrogram "
+                                  "side by side or stacked"));
+
     channelComboBox = new QComboBox;
     channelComboBox->setObjectName(QStringLiteral("spectrum3dChannel"));
     channelComboBox->setToolTip(tr("Channel shown in 3D"));
@@ -73,12 +86,16 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     auto *playButton = new QToolButton;
     playButton->setObjectName(QStringLiteral("spectrum3dPlay"));
     playButton->setDefaultAction(playAction);
-    speedComboBox = new QComboBox;
-    speedComboBox->setObjectName(QStringLiteral("spectrum3dSpeed"));
-    speedComboBox->setToolTip(tr("Seconds of recording played per second; 1× is real time"));
-    for (double speed : playbackSpeeds)
-        speedComboBox->addItem(QString::number(speed) + QStringLiteral("×"), speed);
-    speedComboBox->setCurrentIndex(speedComboBox->findData(1.0));
+    speedSlider = new QSlider(Qt::Horizontal);
+    speedSlider->setObjectName(QStringLiteral("spectrum3dSpeed"));
+    speedSlider->setToolTip(tr("Seconds of recording played per second, 0.001× to 4×; 1× is real time"));
+    speedSlider->setRange(0, playbackSpeedSteps);
+    speedSlider->setSingleStep(10);
+    speedSlider->setPageStep(100);
+    speedSlider->setFixedWidth(140);
+    speedLabel = new QLabel;
+    speedLabel->setObjectName(QStringLiteral("spectrum3dSpeedLabel"));
+    setSpeed(1.0);
     loopCheckBox = new QCheckBox(tr("Loop"));
     loopCheckBox->setObjectName(QStringLiteral("spectrum3dLoop"));
     timeLabel = new QLabel;
@@ -90,6 +107,7 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
                                  "while playing, moves the playhead"));
 
     auto *controls = new QHBoxLayout;
+    controls->addWidget(layoutComboBox);
     controls->addWidget(channelComboBox);
     controls->addWidget(new QLabel(tr("Height:")));
     controls->addWidget(heightSlider);
@@ -101,7 +119,8 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     layout->addLayout(controls);
     auto *transport = new QHBoxLayout;
     transport->addWidget(playButton);
-    transport->addWidget(speedComboBox);
+    transport->addWidget(speedSlider);
+    transport->addWidget(speedLabel);
     transport->addWidget(loopCheckBox);
     transport->addStretch();
     transport->addWidget(timeLabel);
@@ -122,8 +141,14 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     connect(&rebuildTimer, &QTimer::timeout, this, &Spectrum3DPanel::rebuild);
     progressTimer.setInterval(progressIntervalMs);
     connect(&progressTimer, &QTimer::timeout, this, &Spectrum3DPanel::showProgress);
-    connect(&watcher, &QFutureWatcher<SpectrumGrid>::finished, this, &Spectrum3DPanel::showGrid);
-    connect(&frameWatcher, &QFutureWatcher<SpectrumGrid>::finished, this, &Spectrum3DPanel::showFrame);
+    connect(&watcher, &QFutureWatcher<std::vector<SpectrumGrid>>::finished, this, &Spectrum3DPanel::showGrid);
+    connect(&frameWatcher, &QFutureWatcher<std::vector<SpectrumGrid>>::finished, this,
+            &Spectrum3DPanel::showFrame);
+    connect(layoutComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        view->setLayout(currentLayout());
+        updateChannelBox();
+        scheduleRebuild();
+    });
     connect(channelComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
         updateColormap();
         scheduleRebuild();
@@ -134,8 +159,11 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
         QSignalBlocker blocker(playAction);
         playAction->setChecked(playbackRunning);
     });
-    connect(speedComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [this](int index) { emit speedChosen(speedComboBox->itemData(index).toDouble()); });
+    connect(speedSlider, &QSlider::valueChanged, this, [this](int position) {
+        const double speed = playbackSpeedAt(position);
+        speedLabel->setText(QString::number(speed) + QStringLiteral("×"));
+        emit speedChosen(speed);
+    });
     connect(loopCheckBox, &QCheckBox::toggled, this, &Spectrum3DPanel::loopingChosen);
     connect(timeScrollBar, &QScrollBar::valueChanged, this, &Spectrum3DPanel::scrollTimeTo);
     connect(view, &Spectrum3DView::timeScrolled, this, [this](double steps) {
@@ -159,6 +187,19 @@ Spectrum3DPanel::~Spectrum3DPanel()
 void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChannels)
 {
     channels = newChannels;
+    channelVisible.assign(channels.size(), true);
+    builtGrids.assign(channels.size(), SpectrumGrid());
+    builtRowsDone.assign(channels.size(), 0);
+    // A build still running is for the old sources.
+    requestedChannels.clear();
+    std::vector<ShownSurface> kept;
+    for (const ShownSurface &surface : surfaces)
+        if (static_cast<size_t>(surface.channel) < channels.size())
+            kept.push_back(surface);
+    if (kept.size() != surfaces.size()) {
+        setReadout(false, -1, -1, -1);
+        showOnSurfaces(std::move(kept), false);
+    }
     const int previous = channelComboBox->currentIndex();
     {
         QSignalBlocker blocker(channelComboBox);
@@ -168,15 +209,54 @@ void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChann
         if (previous >= 0 && previous < channelComboBox->count())
             channelComboBox->setCurrentIndex(previous);
     }
-    channelComboBox->setVisible(channels.size() > 1);
+    updateChannelBox();
     updateColormap();
     scheduleRebuild();
     updateTimeScrollBar();
 }
 
+void Spectrum3DPanel::setChannelVisible(int channel, bool visible)
+{
+    if (channel < 0)
+        return;
+    if (static_cast<size_t>(channel) >= channelVisible.size())
+        channelVisible.resize(static_cast<size_t>(channel) + 1, true);
+    if (channelVisible[static_cast<size_t>(channel)] == visible)
+        return;
+    channelVisible[static_cast<size_t>(channel)] = visible;
+    if (currentLayout() != SpectrumLayout::Single)
+        scheduleRebuild();
+}
+
+SpectrumLayout Spectrum3DPanel::currentLayout() const
+{
+    return static_cast<SpectrumLayout>(layoutComboBox->currentIndex());
+}
+
+void Spectrum3DPanel::updateChannelBox()
+{
+    layoutComboBox->setVisible(channels.size() > 1);
+    channelComboBox->setVisible(currentLayout() == SpectrumLayout::Single && channels.size() > 1);
+}
+
+std::vector<int> Spectrum3DPanel::wantedChannels() const
+{
+    std::vector<int> wanted;
+    if (currentLayout() != SpectrumLayout::Single) {
+        for (size_t channel = 0; channel < channels.size(); ++channel)
+            if (channel >= channelVisible.size() || channelVisible[channel])
+                wanted.push_back(static_cast<int>(channel));
+    }
+    // With every channel hidden in the spectrogram, show the channel list's choice rather than nothing.
+    const int chosen = channelComboBox->currentIndex();
+    if (wanted.empty() && chosen >= 0 && chosen < static_cast<int>(channels.size()))
+        wanted.push_back(chosen);
+    return wanted;
+}
+
 bool Spectrum3DPanel::isBuilding() const
 {
-    return rebuildTimer.isActive() || watcher.isRunning() || frameWatcher.isRunning();
+    return rebuildTimer.isActive() || gridInFlight || frameInFlight;
 }
 
 void Spectrum3DPanel::setVisibleRange(quint64 newFirstSample, quint64 newLastSample)
@@ -301,18 +381,31 @@ void Spectrum3DPanel::followPlayback(bool playing)
     const size_t first = playedEnd > rows ? playedEnd - rows : 0;
     firstSample = first * layout.samplesPerRow;
     lastSample = firstSample + rows * layout.samplesPerRow;
-    const bool alreadyEvery = waterfallRowsShown && !shownGrid.sampled && waterfallRows.first == first
-        && waterfallRows.builtEnd == first + rows;
-    if (!alreadyEvery)
+    bool alreadyEvery = waterfallRowsShown && waterfallRows.first == first && waterfallRows.builtEnd == first + rows;
+    for (const ShownSurface &surface : surfaces)
+        alreadyEvery = alreadyEvery && isMaxHold(surface.grid);
+    if (!alreadyEvery) {
         scheduleRebuild();
+        return;
+    }
+    // Keep them, so a channel shown or hidden later rebuilds only itself.
+    builtGrids.assign(channels.size(), SpectrumGrid());
+    builtRowsDone.assign(channels.size(), 0);
+    builtFirst = firstSample;
+    builtLast = lastSample;
+    builtFftSize = fftSize;
+    for (const ShownSurface &surface : surfaces) {
+        builtGrids[static_cast<size_t>(surface.channel)] = surface.grid;
+        builtRowsDone[static_cast<size_t>(surface.channel)] = surface.grid.rows;
+    }
 }
 
 void Spectrum3DPanel::setSpeed(double speed)
 {
-    const int index = speedComboBox->findData(speed);
-    QSignalBlocker blocker(speedComboBox);
-    if (index >= 0)
-        speedComboBox->setCurrentIndex(index);
+    QSignalBlocker blocker(speedSlider);
+    speedSlider->setValue(playbackSpeedPosition(speed));
+    speedLabel->setText(QString::number(std::clamp(speed, slowestPlaybackSpeed, fastestPlaybackSpeed))
+                        + QStringLiteral("×"));
 }
 
 void Spectrum3DPanel::setLooping(bool looping)
@@ -384,9 +477,8 @@ void Spectrum3DPanel::scrollTimeTo(int value)
 
 void Spectrum3DPanel::requestFrame()
 {
-    const int channel = channelComboBox->currentIndex();
-    if (!following || !isVisible() || frameWatcher.isRunning() || channel < 0
-        || channel >= static_cast<int>(channels.size()))
+    const std::vector<int> wanted = wantedChannels();
+    if (!following || !isVisible() || frameInFlight || wanted.empty())
         return;
     if (!waterfallRowsShown)
         waterfall = waterfallLayout(reportedLast - reportedFirst, fftSize, maxRows);
@@ -399,45 +491,76 @@ void Spectrum3DPanel::requestFrame()
         return;
 
     frameStep = step;
-    frameChannel = channel;
+    frameChannels = wanted;
     frameGeneration = ++*generation;
-    const auto source = channels[static_cast<size_t>(channel)].source;
-    SpectrumGridRequest base;
-    base.fftSize = fftSize;
-    base.realSignal = source->realSignal();
-    const SpectrumGridRequest request = waterfallRequest(waterfall, step.buildFirst, step.buildEnd, base);
+    std::vector<std::shared_ptr<SampleSource<std::complex<float>>>> sources;
+    std::vector<SpectrumGridRequest> requests;
+    for (int channel : wanted) {
+        sources.push_back(channels[static_cast<size_t>(channel)].source);
+        SpectrumGridRequest base;
+        base.fftSize = fftSize;
+        base.realSignal = sources.back()->realSignal();
+        requests.push_back(waterfallRequest(waterfall, step.buildFirst, step.buildEnd, base));
+    }
     const int threads = std::max(1, QThread::idealThreadCount() - 1);
     const auto latest = generation;
     const quint64 current = frameGeneration;
-    frameWatcher.setFuture(QtConcurrent::run([source, request, threads, latest, current] {
-        return buildSpectrumGridParallel(*source, request, threads, {},
-                                         [latest, current] { return latest->load() != current; },
-                                         SpectrumGridLines::WithinBudget);
+    frameInFlight = true;
+    frameWatcher.setFuture(QtConcurrent::run([sources, requests, threads, latest, current] {
+        // Channels at once, sharing the threads: a frame's blocks are too small to keep every thread busy one by one.
+        const int each = std::max(1, threads / static_cast<int>(sources.size()));
+        std::vector<SpectrumGrid> blocks(sources.size());
+        std::vector<std::thread> builders;
+        const auto build = [&](size_t index) {
+            blocks[index] = buildSpectrumGridParallel(*sources[index], requests[index], each, {},
+                                                      [latest, current] { return latest->load() != current; },
+                                                      SpectrumGridLines::WithinBudget);
+        };
+        for (size_t index = 0; index < sources.size(); ++index) {
+            try {
+                builders.emplace_back(build, index);
+            } catch (const std::system_error &) {
+                // No thread to be had: build this channel here rather than abandon the frame.
+                build(index);
+            }
+        }
+        for (std::thread &builder : builders)
+            builder.join();
+        return blocks;
     }));
 }
 
 void Spectrum3DPanel::showFrame()
 {
-    const SpectrumGrid block = frameWatcher.result();
+    frameInFlight = false;
+    const std::vector<SpectrumGrid> blocks = frameWatcher.result();
     if (!following || generation->load() != frameGeneration) {
         requestFrame();
         return;
     }
     // A read failed: the next tick tries again.
-    if (!block.complete)
+    if (blocks.size() != frameChannels.size()
+        || std::any_of(blocks.begin(), blocks.end(), [](const SpectrumGrid &block) { return !block.complete; }))
         return;
-    SpectrumGrid grid = block;
-    grid.rows = waterfall.rows;
-    grid.firstSample = frameStep.next.first * waterfall.samplesPerRow;
-    grid.samplesPerRow = static_cast<double>(waterfall.samplesPerRow);
-    std::vector<float> cells = shownGrid.dB;
-    applyWaterfallStep(waterfall, waterfallRows, frameStep, block.columns, block.dB.data(), cells);
-    grid.dB = std::move(cells);
     const bool keepHover = waterfallRowsShown;
+    std::vector<ShownSurface> next;
+    for (size_t index = 0; index < blocks.size(); ++index) {
+        const SpectrumGrid &block = blocks[index];
+        SpectrumGrid grid = block;
+        grid.rows = waterfall.rows;
+        grid.firstSample = frameStep.next.first * waterfall.samplesPerRow;
+        grid.samplesPerRow = static_cast<double>(waterfall.samplesPerRow);
+        std::vector<float> cells;
+        if (index < surfaces.size() && surfaces[index].channel == frameChannels[index])
+            cells = surfaces[index].grid.dB;
+        applyWaterfallStep(waterfall, waterfallRows, frameStep, block.columns, block.dB.data(), cells);
+        grid.dB = std::move(cells);
+        next.push_back({frameChannels[index], std::move(grid), {}});
+    }
     waterfallRows = frameStep.next;
     waterfallRowsShown = true;
-    showOnSurface(grid, frameChannel, keepHover);
-    setBadge(grid, grid.sampled ? 0 : grid.rows);
+    showOnSurfaces(std::move(next), keepHover);
+    updateBadge();
     // The playhead has usually moved on while this frame was built.
     requestFrame();
 }
@@ -457,49 +580,86 @@ void Spectrum3DPanel::scheduleRebuild()
 
 void Spectrum3DPanel::rebuild()
 {
-    const int channel = channelComboBox->currentIndex();
-    if (channel < 0 || channel >= static_cast<int>(channels.size()) || lastSample <= firstSample)
+    const std::vector<int> wanted = wantedChannels();
+    if (wanted.empty() || lastSample <= firstSample)
         return;
+    if (builtFirst != firstSample || builtLast != lastSample || builtFftSize != fftSize) {
+        builtGrids.assign(channels.size(), SpectrumGrid());
+        builtRowsDone.assign(channels.size(), 0);
+        builtFirst = firstSample;
+        builtLast = lastSample;
+        builtFftSize = fftSize;
+    }
+    std::vector<int> toBuild;
+    for (int channel : wanted)
+        if (!isMaxHold(builtGrids[static_cast<size_t>(channel)]))
+            toBuild.push_back(channel);
+    if (toBuild.empty()) {
+        showOnSurfaces(builtSurfaces(), false);
+        updateBadge();
+        return;
+    }
 
     const quint64 current = ++*generation;
-    emit gridRequested(channel, firstSample, lastSample, fftSize);
+    for (int channel : toBuild)
+        emit gridRequested(channel, firstSample, lastSample, fftSize);
 
-    requestedChannel = channel;
-    const auto source = channels[static_cast<size_t>(channel)].source;
-    SpectrumGridRequest request;
-    request.firstSample = firstSample;
-    request.lastSample = lastSample;
-    request.fftSize = fftSize;
-    request.realSignal = source->realSignal();
+    requestedChannels = toBuild;
+    requestedFirst = firstSample;
+    requestedLast = lastSample;
+    requestedFftSize = fftSize;
+    std::vector<std::shared_ptr<SampleSource<std::complex<float>>>> sources;
+    std::vector<SpectrumGridRequest> requests;
+    for (int channel : toBuild) {
+        sources.push_back(channels[static_cast<size_t>(channel)].source);
+        SpectrumGridRequest request;
+        request.firstSample = firstSample;
+        request.lastSample = lastSample;
+        request.fftSize = fftSize;
+        request.realSignal = sources.back()->realSignal();
+        requests.push_back(request);
+    }
     // One core stays free for the interface and the spectrogram's own worker.
     const int threads = std::max(1, QThread::idealThreadCount() - 1);
     const auto latest = generation;
     // Each build has its own progress, so rows from an older build can never reach the surface.
     const auto buildProgress = std::make_shared<Spectrum3DProgress>();
+    buildProgress->grids.resize(toBuild.size());
+    buildProgress->rowsDone.assign(toBuild.size(), 0);
     progress = buildProgress;
     previewShown = false;
     progressTimer.start();
-    watcher.setFuture(QtConcurrent::run([source, request, threads, latest, current, buildProgress] {
+    gridInFlight = true;
+    watcher.setFuture(QtConcurrent::run([sources, requests, threads, latest, current, buildProgress] {
         const auto cancelled = [latest, current] { return latest->load() != current; };
-        SpectrumGrid preview = buildSpectrumGridParallel(*source, request, threads, {}, cancelled,
-                                                         SpectrumGridLines::WithinBudget);
-        if (!preview.complete || !preview.sampled)
-            return preview;
-        {
+        std::vector<SpectrumGrid> grids(sources.size());
+        // Every channel's preview first, so each surface appears before any fills in.
+        for (size_t index = 0; index < sources.size(); ++index) {
+            grids[index] = buildSpectrumGridParallel(*sources[index], requests[index], threads, {}, cancelled,
+                                                     SpectrumGridLines::WithinBudget);
+            if (!grids[index].complete)
+                return grids;
             std::lock_guard<std::mutex> lock(buildProgress->mutex);
-            buildProgress->grid = preview;
+            buildProgress->grids[index] = grids[index];
             buildProgress->changed = true;
         }
-        return buildSpectrumGridParallel(
-            *source, request, threads,
-            [buildProgress](int firstRow, int rowCount, int columns, const float *cells) {
-                std::lock_guard<std::mutex> lock(buildProgress->mutex);
-                std::copy(cells, cells + static_cast<size_t>(rowCount) * columns,
-                          buildProgress->grid.dB.begin() + static_cast<size_t>(firstRow) * columns);
-                buildProgress->rowsDone += rowCount;
-                buildProgress->changed = true;
-            },
-            cancelled);
+        for (size_t index = 0; index < sources.size(); ++index) {
+            if (!grids[index].sampled)
+                continue;
+            grids[index] = buildSpectrumGridParallel(
+                *sources[index], requests[index], threads,
+                [buildProgress, index](int firstRow, int rowCount, int columns, const float *cells) {
+                    std::lock_guard<std::mutex> lock(buildProgress->mutex);
+                    std::copy(cells, cells + static_cast<size_t>(rowCount) * columns,
+                              buildProgress->grids[index].dB.begin() + static_cast<size_t>(firstRow) * columns);
+                    buildProgress->rowsDone[index] += rowCount;
+                    buildProgress->changed = true;
+                },
+                cancelled);
+            if (!grids[index].complete)
+                return grids;
+        }
+        return grids;
     }));
 }
 
@@ -507,51 +667,106 @@ void Spectrum3DPanel::showProgress()
 {
     if (following)
         return;
-    SpectrumGrid grid;
-    int rowsDone = 0;
+    std::vector<SpectrumGrid> grids;
+    std::vector<int> rowsDone;
     {
         std::lock_guard<std::mutex> lock(progress->mutex);
         if (!progress->changed)
             return;
         progress->changed = false;
-        grid = progress->grid;
+        grids = progress->grids;
         rowsDone = progress->rowsDone;
     }
-    showOnSurface(grid, requestedChannel, previewShown);
+    for (size_t index = 0; index < grids.size() && index < requestedChannels.size() && requestIsCurrent(); ++index) {
+        if (grids[index].rows == 0)
+            continue;
+        const auto channel = static_cast<size_t>(requestedChannels[index]);
+        builtGrids[channel] = std::move(grids[index]);
+        builtRowsDone[channel] = rowsDone[index];
+    }
+    showOnSurfaces(builtSurfaces(), previewShown);
     previewShown = true;
-    setBadge(grid, rowsDone);
+    updateBadge();
 }
 
 void Spectrum3DPanel::showGrid()
 {
+    gridInFlight = false;
     progressTimer.stop();
-    const SpectrumGrid grid = watcher.result();
-    if (!grid.complete || following)
+    const std::vector<SpectrumGrid> grids = watcher.result();
+    if (following || !requestIsCurrent())
         return;
-    showOnSurface(grid, requestedChannel, previewShown);
-    setBadge(grid, grid.rows);
+    bool everyComplete = grids.size() == requestedChannels.size();
+    for (size_t index = 0; index < grids.size() && index < requestedChannels.size(); ++index) {
+        if (!grids[index].complete) {
+            everyComplete = false;
+            continue;
+        }
+        const auto channel = static_cast<size_t>(requestedChannels[index]);
+        builtGrids[channel] = grids[index];
+        builtRowsDone[channel] = grids[index].rows;
+    }
+    if (!everyComplete)
+        return;
+    showOnSurfaces(builtSurfaces(), previewShown);
+    updateBadge();
 }
 
-void Spectrum3DPanel::showOnSurface(const SpectrumGrid &grid, int channel, bool keepHover)
+bool Spectrum3DPanel::requestIsCurrent() const
 {
-    shownGrid = grid;
-    shownChannel = channel;
-    if (keepHover)
-        view->setCells(grid.dB);
-    else
-        view->setGrid(grid.rows, grid.columns, grid.dB);
+    return requestedFirst == builtFirst && requestedLast == builtLast && requestedFftSize == builtFftSize;
+}
+
+std::vector<Spectrum3DPanel::ShownSurface> Spectrum3DPanel::builtSurfaces() const
+{
+    std::vector<ShownSurface> built;
+    for (int channel : wantedChannels())
+        built.push_back({channel, builtGrids[static_cast<size_t>(channel)], {}});
+    return built;
+}
+
+void Spectrum3DPanel::showOnSurfaces(std::vector<ShownSurface> next, bool keepHover)
+{
+    view->setSurfaceCount(static_cast<int>(next.size()));
+    if (next.empty())
+        view->setGrid(0, 0, 0, {});
+    for (size_t index = 0; index < next.size(); ++index) {
+        const SpectrumGrid &grid = next[index].grid;
+        const bool sameCells = index < surfaces.size() && surfaces[index].channel == next[index].channel
+            && surfaces[index].grid.rows == grid.rows && surfaces[index].grid.columns == grid.columns;
+        if (keepHover && sameCells)
+            view->setCells(static_cast<int>(index), grid.dB);
+        else
+            view->setGrid(static_cast<int>(index), grid.rows, grid.columns, grid.dB);
+    }
+    surfaces = std::move(next);
+    updateColormap();
     updateAxes();
     if (spectrogramHoverValid)
         showSpectrogramHover(spectrogramHoverChannel, spectrogramHoverSample,
                              spectrogramHoverOffsetHz, true);
     else if (keepHover && readoutRow >= 0)
         // While playing, a still pointer is over a later time: tell the 2D crosshair too.
-        showHover(true, readoutRow, readoutColumn);
+        showHover(true, readoutSurface, readoutRow, readoutColumn);
 }
 
-void Spectrum3DPanel::setBadge(const SpectrumGrid &grid, int rowsDone)
+void Spectrum3DPanel::updateBadge()
 {
-    if (!grid.sampled) {
+    if (surfaces.empty())
+        return;
+    bool everyMaxHold = true;
+    int rowsEach = 0;
+    int rowsDone = 0;
+    for (const ShownSurface &surface : surfaces) {
+        const bool maxHold = isMaxHold(surface.grid);
+        everyMaxHold = everyMaxHold && maxHold;
+        rowsEach = std::max(rowsEach, surface.grid.rows);
+        if (maxHold)
+            rowsDone += surface.grid.rows;
+        else if (!following && static_cast<size_t>(surface.channel) < builtRowsDone.size())
+            rowsDone += builtRowsDone[static_cast<size_t>(surface.channel)];
+    }
+    if (everyMaxHold) {
         badge->setText(tr("MAX HOLD"));
         badge->setToolTip(tr("Every FFT in the window is in the surface; each cell holds "
                              "the loudest that falls in it."));
@@ -565,7 +780,8 @@ void Spectrum3DPanel::setBadge(const SpectrumGrid &grid, int rowsDone)
                              "short bursts can be missed. Every FFT is being added."));
     } else {
         // 100% would claim MAX HOLD before the last row is in.
-        const int percent = qBound(1, static_cast<int>(100LL * rowsDone / grid.rows), 99);
+        const qint64 rowsInAll = static_cast<qint64>(rowsEach) * static_cast<qint64>(surfaces.size());
+        const int percent = qBound(1, static_cast<int>(100LL * rowsDone / std::max<qint64>(1, rowsInAll)), 99);
         badge->setText(tr("SAMPLED %1%").arg(percent));
         badge->setToolTip(tr("Adding every FFT: %1% of the time rows now hold every one; the "
                              "rest still hold an even spread.").arg(percent));
@@ -574,8 +790,12 @@ void Spectrum3DPanel::setBadge(const SpectrumGrid &grid, int rowsDone)
 
 void Spectrum3DPanel::updateColormap()
 {
-    const int channel = channelComboBox->currentIndex();
-    view->setColormap(spectrogramColormap(tints.value(channel)));
+    for (int surface = 0; surface < view->surfaceCount(); ++surface) {
+        const int channel = static_cast<size_t>(surface) < surfaces.size()
+            ? surfaces[static_cast<size_t>(surface)].channel
+            : channelComboBox->currentIndex();
+        view->setColormap(surface, spectrogramColormap(tints.value(channel)));
+    }
 }
 
 void Spectrum3DPanel::setAbsoluteFrequency(bool absolute)
@@ -593,32 +813,36 @@ void Spectrum3DPanel::setFrequencyOverride(double frequencyHz, bool enabled)
 
 void Spectrum3DPanel::updateAxes()
 {
-    if (shownChannel < 0 || shownChannel >= static_cast<int>(channels.size()))
-        return;
-    const auto &source = channels[static_cast<size_t>(shownChannel)].source;
-    double centreHz = 0.0;
-    if (absoluteFrequency) {
-        centreHz = frequencyOverrideEnabled ? frequencyOverrideHz
-                                            : source->centerFrequencyAt(shownGrid.firstSample);
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+        ShownSurface &surface = surfaces[index];
+        const auto &source = channels[static_cast<size_t>(surface.channel)].source;
+        double centreHz = 0.0;
+        if (absoluteFrequency) {
+            centreHz = frequencyOverrideEnabled ? frequencyOverrideHz
+                                                : source->centerFrequencyAt(surface.grid.firstSample);
+        }
+        surface.axes = spectrumGridAxes(surface.grid, source->rate(), centreHz);
+        view->setAxes(static_cast<int>(index), surface.axes, !absoluteFrequency);
+        view->setChannelLabel(static_cast<int>(index), channels[static_cast<size_t>(surface.channel)].label);
     }
-    shownAxes = spectrumGridAxes(shownGrid, source->rate(), centreHz);
-    view->setAxes(shownAxes, !absoluteFrequency);
-    view->setChannelLabel(channels[static_cast<size_t>(shownChannel)].label);
 }
 
-void Spectrum3DPanel::showHover(bool valid, int row, int column)
+void Spectrum3DPanel::showHover(bool valid, int surface, int row, int column)
 {
-    if (!valid || row >= shownGrid.rows || column >= shownGrid.columns) {
-        setReadout(false, -1, -1);
-        emit hoverPointChanged(shownChannel, 0, 0.0, false);
+    const bool onSurface = surface >= 0 && static_cast<size_t>(surface) < surfaces.size();
+    const SpectrumGrid *grid = onSurface ? &surfaces[static_cast<size_t>(surface)].grid : nullptr;
+    if (!valid || !grid || row >= grid->rows || column >= grid->columns) {
+        const int channel = onSurface ? surfaces[static_cast<size_t>(surface)].channel
+                                      : (surfaces.empty() ? -1 : surfaces.front().channel);
+        setReadout(false, -1, -1, -1);
+        emit hoverPointChanged(channel, 0, 0.0, false);
         return;
     }
-    setReadout(true, row, column);
-    const quint64 sample = shownGrid.firstSample
-        + static_cast<quint64>((row + 0.5) * shownGrid.samplesPerRow);
-    const double offsetHz = shownGrid.lowestOffsetHz
-        + (column + 0.5) * (shownGrid.highestOffsetHz - shownGrid.lowestOffsetHz) / shownGrid.columns;
-    emit hoverPointChanged(shownChannel, sample, offsetHz, true);
+    setReadout(true, surface, row, column);
+    const quint64 sample = grid->firstSample + static_cast<quint64>((row + 0.5) * grid->samplesPerRow);
+    const double offsetHz = grid->lowestOffsetHz
+        + (column + 0.5) * (grid->highestOffsetHz - grid->lowestOffsetHz) / grid->columns;
+    emit hoverPointChanged(surfaces[static_cast<size_t>(surface)].channel, sample, offsetHz, true);
 }
 
 void Spectrum3DPanel::showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz,
@@ -628,30 +852,42 @@ void Spectrum3DPanel::showSpectrogramHover(int channel, quint64 sample, double f
     spectrogramHoverChannel = channel;
     spectrogramHoverSample = sample;
     spectrogramHoverOffsetHz = frequencyOffsetHz;
-    const double bandHz = shownGrid.highestOffsetHz - shownGrid.lowestOffsetHz;
-    bool onGrid = valid && channel == shownChannel && shownGrid.rows > 0 && shownGrid.columns > 0
-        && shownGrid.samplesPerRow > 0.0 && bandHz > 0.0 && sample >= shownGrid.firstSample;
+    int surface = -1;
+    for (size_t index = 0; index < surfaces.size(); ++index)
+        if (surfaces[index].channel == channel)
+            surface = static_cast<int>(index);
+    bool onGrid = valid && surface >= 0;
     int row = -1;
     int column = -1;
     if (onGrid) {
-        row = static_cast<int>(std::floor((sample - shownGrid.firstSample) / shownGrid.samplesPerRow));
-        column = static_cast<int>(std::floor(
-            (frequencyOffsetHz - shownGrid.lowestOffsetHz) / bandHz * shownGrid.columns));
-        onGrid = row < shownGrid.rows && column >= 0 && column < shownGrid.columns;
+        const SpectrumGrid &grid = surfaces[static_cast<size_t>(surface)].grid;
+        const double bandHz = grid.highestOffsetHz - grid.lowestOffsetHz;
+        onGrid = grid.rows > 0 && grid.columns > 0 && grid.samplesPerRow > 0.0 && bandHz > 0.0
+            && sample >= grid.firstSample;
+        if (onGrid) {
+            row = static_cast<int>(std::floor((sample - grid.firstSample) / grid.samplesPerRow));
+            column = static_cast<int>(std::floor((frequencyOffsetHz - grid.lowestOffsetHz) / bandHz * grid.columns));
+            onGrid = row < grid.rows && column >= 0 && column < grid.columns;
+        }
     }
-    view->setMarkerCell(onGrid, row, column);
-    setReadout(onGrid, row, column);
+    view->setMarkerCell(onGrid, surface, row, column);
+    setReadout(onGrid, surface, row, column);
 }
 
-void Spectrum3DPanel::setReadout(bool valid, int row, int column)
+void Spectrum3DPanel::setReadout(bool valid, int surface, int row, int column)
 {
+    readoutSurface = valid ? surface : -1;
     readoutRow = valid ? row : -1;
     readoutColumn = valid ? column : -1;
-    hoverLabel->setText(valid ? cellReadout(row, column) : tr("—"));
+    hoverLabel->setText(valid ? cellReadout(surface, row, column) : tr("—"));
 }
 
-QString Spectrum3DPanel::cellReadout(int row, int column) const
+QString Spectrum3DPanel::cellReadout(int surface, int row, int column) const
 {
-    const float dB = shownGrid.dB[static_cast<size_t>(row) * shownGrid.columns + column];
-    return spectrumHoverText(shownAxes, row, column, dB, !absoluteFrequency);
+    const ShownSurface &shown = surfaces[static_cast<size_t>(surface)];
+    const float dB = shown.grid.dB[static_cast<size_t>(row) * shown.grid.columns + column];
+    const QString text = spectrumHoverText(shown.axes, row, column, dB, !absoluteFrequency);
+    if (currentLayout() == SpectrumLayout::Single)
+        return text;
+    return channels[static_cast<size_t>(shown.channel)].label + QStringLiteral(": ") + text;
 }

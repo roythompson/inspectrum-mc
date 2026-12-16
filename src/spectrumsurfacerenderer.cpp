@@ -189,6 +189,15 @@ void SpectrumSurfaceRenderer::render(QRhiCommandBuffer *commandBuffer,
                                      const QMatrix4x4 &viewProjection, const QColor &clearColor)
 {
     QRhiResourceUpdateBatch *updates = rhi->nextResourceUpdateBatch();
+    prepare(updates, viewProjection);
+    commandBuffer->beginPass(renderTarget, clearColor, {1.0f, 0}, updates);
+    draw(commandBuffer, renderTarget->pixelSize());
+    commandBuffer->endPass();
+}
+
+void SpectrumSurfaceRenderer::prepare(QRhiResourceUpdateBatch *updates,
+                                      const QMatrix4x4 &modelViewProjection)
+{
     const bool hasSurface = rows >= 2 && columns >= 2;
     if (hasSurface && heightsDirty) {
         if (rows != meshRows || columns != meshColumns)
@@ -214,7 +223,7 @@ void SpectrumSurfaceRenderer::render(QRhiCommandBuffer *commandBuffer,
         float padding[2];
     } uniforms;
     static_assert(sizeof(uniforms) == uniformSize, "uniform block layout");
-    std::memcpy(uniforms.mvp, viewProjection.constData(), sizeof(uniforms.mvp));
+    std::memcpy(uniforms.mvp, modelViewProjection.constData(), sizeof(uniforms.mvp));
     uniforms.texelSize[0] = columns > 0 ? 1.0f / columns : 0.0f;
     uniforms.texelSize[1] = rows > 0 ? 1.0f / rows : 0.0f;
     uniforms.powerMax = static_cast<float>(powerMax);
@@ -222,19 +231,20 @@ void SpectrumSurfaceRenderer::render(QRhiCommandBuffer *commandBuffer,
     uniforms.heightScale = heightScale;
     uniforms.lighting = lighting ? 1.0f : 0.0f;
     updates->updateDynamicBuffer(uniformBuffer.get(), 0, uniformSize, &uniforms);
+}
 
-    const QSize size = renderTarget->pixelSize();
-    commandBuffer->beginPass(renderTarget, clearColor, {1.0f, 0}, updates);
-    if (hasSurface && meshRows == rows && meshColumns == columns && indexCount) {
-        commandBuffer->setGraphicsPipeline(pipeline.get());
-        commandBuffer->setViewport({0, 0, float(size.width()), float(size.height())});
-        commandBuffer->setShaderResources();
-        const QRhiCommandBuffer::VertexInput vertexInput(vertexBuffer.get(), 0);
-        commandBuffer->setVertexInput(0, 1, &vertexInput, indexBuffer.get(), 0,
-                                      QRhiCommandBuffer::IndexUInt32);
-        commandBuffer->drawIndexed(indexCount);
-    }
-    commandBuffer->endPass();
+void SpectrumSurfaceRenderer::draw(QRhiCommandBuffer *commandBuffer, QSize pixelSize)
+{
+    const bool hasSurface = rows >= 2 && columns >= 2;
+    if (!hasSurface || meshRows != rows || meshColumns != columns || !indexCount)
+        return;
+    commandBuffer->setGraphicsPipeline(pipeline.get());
+    commandBuffer->setViewport({0, 0, float(pixelSize.width()), float(pixelSize.height())});
+    commandBuffer->setShaderResources();
+    const QRhiCommandBuffer::VertexInput vertexInput(vertexBuffer.get(), 0);
+    commandBuffer->setVertexInput(0, 1, &vertexInput, indexBuffer.get(), 0,
+                                  QRhiCommandBuffer::IndexUInt32);
+    commandBuffer->drawIndexed(indexCount);
 }
 
 void SpectrumSurfaceRenderer::releaseResources()

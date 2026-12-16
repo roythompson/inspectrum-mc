@@ -192,6 +192,43 @@ void test_clock_play_at_the_end_restarts_from_the_beginning()
 
 }
 
+void test_speed_slider_ends_are_the_slowest_and_fastest_speeds()
+{
+    require(playbackSpeedAt(0) == 0.001, "the slider's left end was not 0.001x");
+    require(playbackSpeedAt(playbackSpeedSteps) == 4.0, "the slider's right end was not 4x");
+}
+
+void test_speed_slider_lands_exactly_on_the_old_speeds()
+{
+    for (double speed : {4.0, 2.0, 1.0, 0.5, 0.1, 0.01, 0.001}) {
+        require(playbackSpeedAt(playbackSpeedPosition(speed)) == speed,
+                "a speed the dropdown offered could not be reached exactly on the slider");
+    }
+}
+
+void test_speed_slider_reads_two_significant_figures()
+{
+    const double speed = playbackSpeedAt(713);
+
+    require(speed == 0.37, "a slider position between the old speeds did not read as 0.37x");
+}
+
+void test_speed_slider_is_logarithmic_and_never_slows_to_the_right()
+{
+    require(std::abs(playbackSpeedPosition(0.1) - 555) <= 1,
+            "0.1x did not sit where a log scale puts it");
+    for (int position = 1; position <= playbackSpeedSteps; ++position) {
+        require(playbackSpeedAt(position) >= playbackSpeedAt(position - 1),
+                "moving the slider right slowed playback");
+    }
+}
+
+void test_speeds_outside_the_slider_go_to_its_ends()
+{
+    require(playbackSpeedPosition(0.0001) == 0 && playbackSpeedPosition(10.0) == playbackSpeedSteps,
+            "a speed outside the slider's range was not put at an end");
+}
+
 int main()
 {
     try {
@@ -205,6 +242,11 @@ int main()
         test_clock_stops_at_the_end_without_loop();
         test_clock_wraps_to_the_start_with_loop();
         test_clock_play_at_the_end_restarts_from_the_beginning();
+        test_speed_slider_ends_are_the_slowest_and_fastest_speeds();
+        test_speed_slider_lands_exactly_on_the_old_speeds();
+        test_speed_slider_reads_two_significant_figures();
+        test_speed_slider_is_logarithmic_and_never_slows_to_the_right();
+        test_speeds_outside_the_slider_go_to_its_ends();
     } catch (const std::exception &error) {
         std::cerr << error.what() << std::endl;
         return 1;

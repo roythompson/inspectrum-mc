@@ -19,6 +19,8 @@ struct SpectrumCamera
     float pitchDegrees = 35.0f;
     float distance = 1.9f;
     QVector3D target{0.5f, 0.1f, 0.5f};
+    // How far the wheel may pull back; a tall stack needs more than the default.
+    float farthestDistance = maximumDistance;
 
     QVector3D eye() const;
     QMatrix4x4 viewProjection(float aspect) const;

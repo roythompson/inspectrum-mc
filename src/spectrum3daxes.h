@@ -61,6 +61,17 @@ struct SpectrumHeightField
 bool pickSurfaceCell(const SpectrumHeightField &field, QVector3D origin, QVector3D direction,
                      int &row, int &column);
 
+// A surface placed in the scene by its model matrix.
+struct PlacedHeightField
+{
+    SpectrumHeightField field;
+    QMatrix4x4 model;
+};
+
+// The nearest of several placed surfaces that the ray meets, and the cell on it.
+bool pickAcrossSurfaces(const std::vector<PlacedHeightField> &surfaces, QVector3D origin,
+                        QVector3D direction, int &surface, int &row, int &column);
+
 // The ray from the camera through a pixel of a view of the given size.
 void rayThroughPixel(const QMatrix4x4 &viewProjection, QSizeF size, QPointF pixel,
                      QVector3D &origin, QVector3D &direction);

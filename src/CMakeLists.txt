@@ -144,7 +144,7 @@ if (INSPECTRUM_3D_SPECTRUM)
     target_compile_definitions(inspectrum PRIVATE INSPECTRUM_3D_SPECTRUM)
     target_sources(inspectrum PRIVATE spectrum3dpanel.cpp spectrum3dview.cpp spectrum3doverlay.cpp
         spectrum3daxes.cpp
-        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp spectrumwaterfall.cpp)
+        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrumgrid.cpp spectrumwaterfall.cpp)
     target_link_libraries(inspectrum Qt6::GuiPrivate Threads::Threads)
     qt_add_shaders(inspectrum "spectrum3d_shaders"
         PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
@@ -372,9 +372,17 @@ else()
 endif()
 add_test(NAME spectrumcamera_test COMMAND spectrumcamera_test)
 
+add_executable(spectrumlayout_test spectrumlayout_test.cpp spectrumlayout.cpp spectrumcamera.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumlayout_test Qt6::Gui)
+else()
+    target_link_libraries(spectrumlayout_test Qt5::Gui)
+endif()
+add_test(NAME spectrumlayout_test COMMAND spectrumlayout_test)
+
 if (INSPECTRUM_3D_SPECTRUM)
     add_executable(spectrumsurfacerenderer_test spectrumsurfacerenderer_test.cpp
-        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrogramcolormap.cpp)
+        spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrogramcolormap.cpp)
     target_link_libraries(spectrumsurfacerenderer_test Qt6::Gui Qt6::GuiPrivate)
     qt_add_shaders(spectrumsurfacerenderer_test "spectrum3d_test_shaders"
         PREFIX "/shaders" BASE shaders GLSL "330" NOHLSL
@@ -387,7 +395,7 @@ endif()
 if (INSPECTRUM_3D_SPECTRUM)
     add_executable(spectrum3dpanel_test spectrum3dpanel_test.cpp spectrum3dpanel.cpp
         spectrum3doverlay.cpp spectrum3daxes.cpp axisformat.cpp
-        spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumgrid.cpp
+        spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrumgrid.cpp
         spectrumwaterfall.cpp spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
     target_link_libraries(spectrum3dpanel_test Qt6::Widgets Qt6::Concurrent Qt6::GuiPrivate
         Qt6::Test Threads::Threads ${FFTW_LIBRARIES})
