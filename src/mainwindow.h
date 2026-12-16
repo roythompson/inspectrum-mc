@@ -21,6 +21,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QSet>
 #include <QScrollArea>
 #include <QStringList>
 #include "annotationtimeline.h"
@@ -63,10 +64,13 @@ private:
     PeriodogramPanel *periodogramPanel;
     // Null when the build has no 3D spectrum panel.
     Spectrum3DPanel *spectrum3DPanel = nullptr;
+    QAction *sideBySideAction = nullptr;
     PlotView *plots;
     std::shared_ptr<InputSource> input;
     std::vector<std::shared_ptr<InputSource>> looseInputs;
     QStringList looseInputLabels;
+    // Namespaces suggested and turned down this session, so they aren't offered again.
+    QSet<QString> declinedNamespaces;
     std::unique_ptr<SigMFCollection> collection;
     std::string formatOverride;
     QMenu *recentFilesMenu = nullptr;
@@ -108,5 +112,7 @@ private:
     bool saveAnnotations();
     // Asks whether to save unsaved annotations; false means the user cancelled.
     bool confirmUnsavedAnnotations();
+    // Before reading files: offer the extension namespace they use, when it isn't the one being read.
+    void offerSuggestedNamespace(const QStringList &fileNames);
     void updateSaveAnnotationsAction();
 };

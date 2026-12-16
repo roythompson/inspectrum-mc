@@ -7,6 +7,7 @@
 #include "alignedsamplesource.h"
 #include "inputsource.h"
 #include "sigmfcollection.h"
+#include "sigmfextension.h"
 
 #include <iostream>
 #include <stdexcept>
@@ -206,6 +207,64 @@ void test_recorder_annotations_are_not_editable()
 
     require(manualAnnotation(source.annotationList) == nullptr,
             "an annotation from the recorder was marked as editable");
+}
+
+// A recording whose one annotation carries the given extension fields.
+QString writeRecordingWithAnnotationFields(const QString &directory, const QJsonObject &fields)
+{
+    const QString metaFilename = writeRecording(directory, "coloured");
+    QJsonObject root = readJson(metaFilename);
+    QJsonObject annotation = root["annotations"].toArray().at(0).toObject();
+    for (auto field = fields.begin(); field != fields.end(); ++field)
+        annotation[field.key()] = field.value();
+    root["annotations"] = QJsonArray{annotation};
+    writeBytes(metaFilename, QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return metaFilename;
+}
+
+void test_an_annotation_colour_is_read_under_the_extension_namespace()
+{
+    QTemporaryDir directory;
+    const QString previous = SigMFExtension::prefix();
+    SigMFExtension::prefix() = QStringLiteral("gungnir");
+    const QString metaFilename = writeRecordingWithAnnotationFields(
+        directory.path(), {{"gungnir:color", "#00c853"}, {"other:color", "#ff0000"}});
+    InputSource source;
+
+    source.openFile(metaFilename.toUtf8().constData());
+
+    SigMFExtension::prefix() = previous;
+    require(source.annotationList.size() == 1 && source.annotationList[0].color == "#00c853",
+            "the annotation's colour under the extension namespace was not read");
+}
+
+void test_an_annotation_transmitter_is_read_under_the_extension_namespace()
+{
+    QTemporaryDir directory;
+    const QString previous = SigMFExtension::prefix();
+    SigMFExtension::prefix() = QStringLiteral("gungnir");
+    const QString metaFilename = writeRecordingWithAnnotationFields(
+        directory.path(), {{"gungnir:tx_id", "fc:3d:73:d7:9e:09"}, {"other:tx_id", "nope"}});
+    InputSource source;
+
+    source.openFile(metaFilename.toUtf8().constData());
+
+    SigMFExtension::prefix() = previous;
+    require(source.annotationList.size() == 1 && source.annotationList[0].transmitterId == "fc:3d:73:d7:9e:09",
+            "the annotation's transmitter under the extension namespace was not read");
+}
+
+void test_an_absent_or_non_text_annotation_colour_is_empty()
+{
+    for (const QJsonObject &fields : {QJsonObject{}, QJsonObject{{"mc:color", 7}}}) {
+        QTemporaryDir directory;
+        InputSource source;
+
+        source.openFile(writeRecordingWithAnnotationFields(directory.path(), fields).toUtf8().constData());
+
+        require(source.annotationList.size() == 1 && source.annotationList[0].color.isEmpty(),
+                "an annotation without a colour got one");
+    }
 }
 
 void test_edited_annotation_is_saved()
@@ -408,6 +467,9 @@ int main()
         test_annotations_are_saved_in_sample_order();
         test_saved_annotation_reopens_as_an_editable_annotation();
         test_recorder_annotations_are_not_editable();
+        test_an_annotation_colour_is_read_under_the_extension_namespace();
+        test_an_annotation_transmitter_is_read_under_the_extension_namespace();
+        test_an_absent_or_non_text_annotation_colour_is_empty();
         test_edited_annotation_is_saved();
         test_deleted_annotation_is_removed_from_the_file();
         test_resized_annotation_is_saved();

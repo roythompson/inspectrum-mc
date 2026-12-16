@@ -37,6 +37,9 @@ public:
     void setPowerRange(int powerMin, int powerMax);
     void setHeightScale(float heightScale);
     void resetCamera();
+    // Each surface's annotation boxes, draped on its heights or drawn as cages.
+    void setAnnotations(int surface, const std::vector<AnnotationBox> &boxes);
+    void setAnnotationStyle(AnnotationStyle style);
     // Marks a cell without reporting it as hovered, for a point hovered elsewhere.
     void setMarkerCell(bool visible, int surface, int row, int column);
 
@@ -70,6 +73,7 @@ private:
         int rows = 0;
         int columns = 0;
         std::vector<float> dB;
+        std::vector<AnnotationBox> boxes;
         std::unique_ptr<SpectrumSurfaceRenderer> renderer;
         bool initialized = false;
     };
@@ -79,6 +83,7 @@ private:
     // One per surface; the shared fields (axes, power, height) are kept the same in all.
     std::vector<SpectrumAxesScene> scenes;
     SpectrumLayout currentLayout = SpectrumLayout::Single;
+    AnnotationStyle annotationStyle = AnnotationStyle::Off;
     SpectrumCamera camera;
     Spectrum3DOverlay *overlay;
     float heightScale = 0.3f;
@@ -94,6 +99,9 @@ private:
     void updatePlacements();
     void updateOverlay();
     SpectrumHeightField heightField(int surface) const;
+    // The scene's annotations from the surface's boxes, its heights and the style.
+    void updateAnnotationGeometry(int surface);
+    void updateEveryAnnotationGeometry();
     void updateHover(QPointF pixel);
     void clearHover();
 };

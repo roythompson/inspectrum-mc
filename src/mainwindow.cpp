@@ -32,7 +32,10 @@
 #include <sstream>
 
 #include "annotationdialog.h"
+#include "dockpanels.h"
 #include "mainwindow.h"
+#include "sigmfextension.h"
+#include "sigmfnamespace.h"
 #ifdef INSPECTRUM_3D_SPECTRUM
 #include "spectrum3dpanel.h"
 #endif
@@ -178,6 +181,11 @@ MainWindow::MainWindow()
     spectrum3DViewAction->setText(tr("3D Spectrum"));
     spectrum3DViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
     viewMenu->addAction(spectrum3DViewAction);
+    sideBySideAction = viewMenu->addAction(tr("Periodogram and 3D Side by Side"));
+    sideBySideAction->setObjectName(QStringLiteral("sideBySideAction"));
+    sideBySideAction->setEnabled(false);
+    connect(sideBySideAction, &QAction::triggered, this,
+            [this] { dockSideBySide(this, periodogramPanel, spectrum3DPanel); });
 #endif
 
     // Connect dock inputs
@@ -297,11 +305,14 @@ MainWindow::MainWindow()
     connect(plots, &PlotView::hoverPositionChanged,
             periodogramPanel, &PeriodogramPanel::setHoverPosition);
     connect(plots, &PlotView::playheadRequested,
-            periodogramPanel, &PeriodogramPanel::seek);
+            periodogramPanel, &PeriodogramPanel::pauseAt);
     connect(periodogramPanel, &PeriodogramPanel::playheadMoved,
             plots, &PlotView::setPlayhead);
-    connect(periodogramPanel, &QDockWidget::visibilityChanged,
-            plots, &PlotView::setPlayheadVisible);
+    QList<QDockWidget *> playheadPanels{periodogramPanel};
+#ifdef INSPECTRUM_3D_SPECTRUM
+    playheadPanels.push_back(spectrum3DPanel);
+#endif
+    followAnyDockVisible(playheadPanels, plots, [this](bool visible) { plots->setPlayheadVisible(visible); });
 
 #ifdef INSPECTRUM_3D_SPECTRUM
     // The 3D spectrum shows the spectrogram's visible window with its settings.
@@ -346,6 +357,14 @@ MainWindow::MainWindow()
             plots, &PlotView::centerOnTime);
     connect(spectrum3DPanel, &Spectrum3DPanel::playheadRequested,
             periodogramPanel, &PeriodogramPanel::seek);
+    connect(dock->annosCheckBox, &QCheckBox::stateChanged, spectrum3DPanel,
+            [this](int state) { spectrum3DPanel->setAnnotationsEnabled(state != Qt::Unchecked); });
+    connect(dock->commentsCheckBox, &QCheckBox::stateChanged, spectrum3DPanel,
+            [this](int state) { spectrum3DPanel->setAnnotationCommentsEnabled(state != Qt::Unchecked); });
+    connect(annotationTimeline, &AnnotationTimeline::annotationFilterChanged, this, [this]() {
+        spectrum3DPanel->setAnnotationVisibilityFilter(annotationTimeline->hasActiveFilters(),
+                                                       annotationTimeline->visibleAnnotationIndices());
+    });
 #endif
 
     // Set defaults after making connections so everything is in sync
@@ -671,6 +690,7 @@ void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels
         spectrum3DPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
     }
     spectrum3DPanel->toggleViewAction()->setEnabled(!channels.empty());
+    sideBySideAction->setEnabled(!channels.empty());
 #endif
 }
 
@@ -843,6 +863,9 @@ void MainWindow::refreshAnnotations()
     }
     annotationTimeline->replaceAnnotations(annotationTimelineEntries(currentChannels));
     plots->repaint();
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel->refreshAnnotations();
+#endif
     updateSaveAnnotationsAction();
 }
 
@@ -896,10 +919,39 @@ void MainWindow::updateSaveAnnotationsAction()
         saveAnnotationsAction->setEnabled(hasUnsavedAnnotations());
 }
 
+void MainWindow::offerSuggestedNamespace(const QStringList &fileNames)
+{
+    if (SigMFExtension::settled())
+        return;
+    std::vector<QJsonObject> metadata;
+    for (const QString &fileName : fileNames) {
+        const auto found = SigMFExtension::metadataOf(fileName);
+        metadata.insert(metadata.end(), found.begin(), found.end());
+    }
+    const QString current = SigMFExtension::prefix();
+    const QString suggested = SigMFExtension::suggestedNamespace(metadata, current);
+    if (suggested.isEmpty() || declinedNamespaces.contains(suggested))
+        return;
+    const QString files = fileNames.size() == 1 ? QFileInfo(fileNames.front()).fileName() : tr("These files");
+    const auto answer = QMessageBox::question(
+        this, tr("SigMF namespace"),
+        tr("%1 uses the \"%2\" namespace for its extension fields (such as colours, events and times), "
+           "but inspectrum-mc reads \"%3\". Read them as \"%2\" for the rest of this session?")
+            .arg(files, suggested, current),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    if (answer == QMessageBox::Yes) {
+        SigMFExtension::prefix() = suggested;
+        SigMFExtension::settled() = true;
+    } else {
+        declinedNamespaces.insert(suggested);
+    }
+}
+
 void MainWindow::openFile(QString fileName)
 {
     if (!confirmUnsavedAnnotations())
         return;
+    offerSuggestedNamespace({fileName});
 
     // Try to parse osmocom_fft filenames and extract the sample rate and center frequency.
     // Example file name: "name-f2.411200e+09-s5.000000e+06-t20160807180210.cfile"
@@ -994,6 +1046,7 @@ void MainWindow::openFiles(QStringList fileNames)
     }
     if (!confirmUnsavedAnnotations())
         return;
+    offerSuggestedNamespace(normalizedFiles);
 
     try {
         for (const QString &fileName : normalizedFiles) {
@@ -1105,6 +1158,7 @@ void MainWindow::addFiles(QStringList fileNames)
         openFiles(normalizedFiles);
         return;
     }
+    offerSuggestedNamespace(normalizedFiles);
 
     try {
         std::vector<std::shared_ptr<InputSource>> candidateInputs;

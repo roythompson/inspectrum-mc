@@ -9,22 +9,25 @@
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCursor>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPushButton>
-#include <QScrollBar>
-#include <QScreen>
 #include <QMouseEvent>
+#include <QPushButton>
+#include <QScreen>
+#include <QScrollBar>
 #include <QSlider>
 #include <QThread>
 #include <QToolButton>
+#include <QToolTip>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
-#include <thread>
-#include <system_error>
 #include <cmath>
 #include <mutex>
+#include <system_error>
+#include <thread>
 
 #include "playbackclock.h"
 #include "spectrogramcolormap.h"
@@ -66,6 +69,19 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     channelComboBox->setObjectName(QStringLiteral("spectrum3dChannel"));
     channelComboBox->setToolTip(tr("Channel shown in 3D"));
 
+    annotationsComboBox = new QComboBox;
+    annotationsComboBox->setObjectName(QStringLiteral("spectrum3dAnnotations"));
+    annotationsComboBox->addItems({tr("Off"), tr("Outlines"), tr("Cages")});
+    annotationsComboBox->setCurrentIndex(static_cast<int>(AnnotationStyle::Outlines));
+    annotationsComboBox->setToolTip(tr("Annotation boxes in 3D: outlines draped on the surface, or cages "
+                                       "from the floor to the Height"));
+    annotationColorsComboBox = new QComboBox;
+    annotationColorsComboBox->setObjectName(QStringLiteral("spectrum3dAnnotationColors"));
+    annotationColorsComboBox->addItems({tr("File colours"), tr("Transmitters")});
+    annotationColorsComboBox->setEnabled(false);
+    annotationColorsComboBox->setToolTip(tr("Box colours: the file's, or one per transmitter (TX), with boxes "
+                                            "naming no transmitter in grey"));
+
     heightSlider = new QSlider(Qt::Horizontal);
     heightSlider->setRange(0, 100);
     heightSlider->setValue(30);
@@ -79,6 +95,7 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     badge->setObjectName(QStringLiteral("spectrum3dBadge"));
 
     view = new Spectrum3DView;
+    view->setAnnotationStyle(AnnotationStyle::Outlines);
 
     playAction = new QAction(tr("Play"), this);
     playAction->setCheckable(true);
@@ -109,6 +126,9 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     auto *controls = new QHBoxLayout;
     controls->addWidget(layoutComboBox);
     controls->addWidget(channelComboBox);
+    controls->addWidget(new QLabel(tr("Annotations:")));
+    controls->addWidget(annotationsComboBox);
+    controls->addWidget(annotationColorsComboBox);
     controls->addWidget(new QLabel(tr("Height:")));
     controls->addWidget(heightSlider);
     controls->addWidget(resetButton);
@@ -149,6 +169,11 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
         updateChannelBox();
         scheduleRebuild();
     });
+    connect(annotationsComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        view->setAnnotationStyle(static_cast<AnnotationStyle>(index));
+    });
+    connect(annotationColorsComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this] { updateAnnotations(); });
     connect(channelComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
         updateColormap();
         scheduleRebuild();
@@ -166,6 +191,9 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
     });
     connect(loopCheckBox, &QCheckBox::toggled, this, &Spectrum3DPanel::loopingChosen);
     connect(timeScrollBar, &QScrollBar::valueChanged, this, &Spectrum3DPanel::scrollTimeTo);
+    // Docked, the spectrogram beside it already shows and moves the window; Alt+wheel still scrolls.
+    timeScrollBar->setVisible(isFloating());
+    connect(this, &QDockWidget::topLevelChanged, timeScrollBar, &QWidget::setVisible);
     connect(view, &Spectrum3DView::timeScrolled, this, [this](double steps) {
         timeScrollBar->setValue(timeScrollBar->value() + qRound(steps * timeScrollBar->singleStep()));
     });
@@ -211,6 +239,7 @@ void Spectrum3DPanel::setChannels(const std::vector<Spectrum3DChannel> &newChann
     }
     updateChannelBox();
     updateColormap();
+    updateTransmitterPalette();
     scheduleRebuild();
     updateTimeScrollBar();
 }
@@ -728,6 +757,9 @@ std::vector<Spectrum3DPanel::ShownSurface> Spectrum3DPanel::builtSurfaces() cons
 void Spectrum3DPanel::showOnSurfaces(std::vector<ShownSurface> next, bool keepHover)
 {
     view->setSurfaceCount(static_cast<int>(next.size()));
+    // The old boxes would be draped on the new grids only to be replaced below.
+    for (size_t index = 0; index < next.size(); ++index)
+        view->setAnnotations(static_cast<int>(index), {});
     if (next.empty())
         view->setGrid(0, 0, 0, {});
     for (size_t index = 0; index < next.size(); ++index) {
@@ -742,6 +774,7 @@ void Spectrum3DPanel::showOnSurfaces(std::vector<ShownSurface> next, bool keepHo
     surfaces = std::move(next);
     updateColormap();
     updateAxes();
+    updateAnnotations();
     if (spectrogramHoverValid)
         showSpectrogramHover(spectrogramHoverChannel, spectrogramHoverSample,
                              spectrogramHoverOffsetHz, true);
@@ -827,11 +860,80 @@ void Spectrum3DPanel::updateAxes()
     }
 }
 
+void Spectrum3DPanel::setAnnotationCommentsEnabled(bool enabled)
+{
+    annotationCommentsEnabled = enabled;
+    if (!enabled)
+        QToolTip::hideText();
+}
+
+void Spectrum3DPanel::setAnnotationsEnabled(bool enabled)
+{
+    annotationsEnabled = enabled;
+    updateAnnotations();
+}
+
+void Spectrum3DPanel::setAnnotationVisibilityFilter(bool enabled, const std::vector<QSet<int>> &visibleIndices)
+{
+    annotationFilterEnabled = enabled;
+    visibleAnnotationIndices = visibleIndices;
+    updateAnnotations();
+}
+
+void Spectrum3DPanel::refreshAnnotations()
+{
+    updateTransmitterPalette();
+    updateAnnotations();
+}
+
+void Spectrum3DPanel::updateTransmitterPalette()
+{
+    std::vector<const std::vector<Annotation> *> lists;
+    for (const auto &channel : channels)
+        lists.push_back(&channel.source->annotationList);
+    transmitterPalette = transmitterColors(lists);
+    QSignalBlocker blocker(annotationColorsComboBox);
+    if (transmitterPalette.isEmpty())
+        annotationColorsComboBox->setCurrentIndex(static_cast<int>(AnnotationColors::File));
+    annotationColorsComboBox->setEnabled(!transmitterPalette.isEmpty());
+}
+
+void Spectrum3DPanel::updateAnnotations()
+{
+    surfaceBoxes.assign(surfaces.size(), {});
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+        const ShownSurface &surface = surfaces[index];
+        if (annotationsEnabled && static_cast<size_t>(surface.channel) < channels.size()) {
+            const auto channel = static_cast<size_t>(surface.channel);
+            const QSet<int> noneVisible;
+            surfaceBoxes[index] = annotationBoxes(
+                channels[channel].source->annotationList, annotationFilterEnabled,
+                channel < visibleAnnotationIndices.size() ? visibleAnnotationIndices[channel] : noneVisible,
+                surface.grid);
+            if (annotationColorsComboBox->currentIndex() == static_cast<int>(AnnotationColors::Transmitter))
+                colorByTransmitter(surfaceBoxes[index], transmitterPalette);
+        }
+        view->setAnnotations(static_cast<int>(index), surfaceBoxes[index]);
+    }
+    if (readoutRow >= 0)
+        setReadout(true, readoutSurface, readoutRow, readoutColumn);
+}
+
+int Spectrum3DPanel::boxAt(int surface, int row, int column) const
+{
+    if (surface < 0 || static_cast<size_t>(surface) >= surfaceBoxes.size()
+        || annotationsComboBox->currentIndex() == static_cast<int>(AnnotationStyle::Off))
+        return -1;
+    const SpectrumGrid &grid = surfaces[static_cast<size_t>(surface)].grid;
+    return annotationBoxAt(surfaceBoxes[static_cast<size_t>(surface)], grid.rows, grid.columns, row, column);
+}
+
 void Spectrum3DPanel::showHover(bool valid, int surface, int row, int column)
 {
     const bool onSurface = surface >= 0 && static_cast<size_t>(surface) < surfaces.size();
     const SpectrumGrid *grid = onSurface ? &surfaces[static_cast<size_t>(surface)].grid : nullptr;
     if (!valid || !grid || row >= grid->rows || column >= grid->columns) {
+        QToolTip::hideText();
         const int channel = onSurface ? surfaces[static_cast<size_t>(surface)].channel
                                       : (surfaces.empty() ? -1 : surfaces.front().channel);
         setReadout(false, -1, -1, -1);
@@ -839,6 +941,14 @@ void Spectrum3DPanel::showHover(bool valid, int surface, int row, int column)
         return;
     }
     setReadout(true, surface, row, column);
+    const int box = boxAt(surface, row, column);
+    const QString comment =
+        box >= 0 ? surfaceBoxes[static_cast<size_t>(surface)][static_cast<size_t>(box)].comment : QString();
+    // As in 2D: only with Comments ticked, and not while a drag orbits or pans.
+    if (comment.isEmpty() || !annotationCommentsEnabled || QGuiApplication::mouseButtons() != Qt::NoButton)
+        QToolTip::hideText();
+    else
+        QToolTip::showText(QCursor::pos(), comment, view);
     const quint64 sample = grid->firstSample + static_cast<quint64>((row + 0.5) * grid->samplesPerRow);
     const double offsetHz = grid->lowestOffsetHz
         + (column + 0.5) * (grid->highestOffsetHz - grid->lowestOffsetHz) / grid->columns;
@@ -886,8 +996,13 @@ QString Spectrum3DPanel::cellReadout(int surface, int row, int column) const
 {
     const ShownSurface &shown = surfaces[static_cast<size_t>(surface)];
     const float dB = shown.grid.dB[static_cast<size_t>(row) * shown.grid.columns + column];
-    const QString text = spectrumHoverText(shown.axes, row, column, dB, !absoluteFrequency);
-    if (currentLayout() == SpectrumLayout::Single)
-        return text;
-    return channels[static_cast<size_t>(shown.channel)].label + QStringLiteral(": ") + text;
+    QString text = spectrumHoverText(shown.axes, row, column, dB, !absoluteFrequency);
+    if (currentLayout() != SpectrumLayout::Single)
+        text.prepend(channels[static_cast<size_t>(shown.channel)].label + QStringLiteral(": "));
+    const int box = boxAt(surface, row, column);
+    const QString label =
+        box >= 0 ? surfaceBoxes[static_cast<size_t>(surface)][static_cast<size_t>(box)].label : QString();
+    if (!label.isEmpty())
+        text += QStringLiteral("   ") + label;
+    return text;
 }

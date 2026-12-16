@@ -115,6 +115,8 @@ public slots:
     void setFixedFrequencyView(bool fixed);
     void setChannelVisible(int channel, bool visible);
     void seek(quint64 sample);
+    // A click on the spectrogram: stop playing and put the playhead there.
+    void pauseAt(quint64 sample);
     void setHoverPosition(quint64 sample, double timeSeconds, double frequencyHz,
                           QString utcTime, bool valid);
     // Moves the playhead by this much wall time; the frame timer calls it.

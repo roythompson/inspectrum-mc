@@ -12,6 +12,7 @@
 #include <QComboBox>
 #include <QSlider>
 #include <QToolButton>
+#include <QToolTip>
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QLabel>
@@ -905,6 +906,495 @@ void test_the_shared_time_axis_stays_on_the_outer_edge_side_by_side()
     require(!paintedNear(image, pixelOfPoint({1.0f, 0.0f, 0.5f})), "the time axis was drawn on the inner edge");
 }
 
+// An overlay over the default camera with one scene of only annotations, drawn through an identity model.
+struct AnnotationOverlay
+{
+    SpectrumCamera camera;
+    QMatrix4x4 viewProjection = camera.viewProjection(800.0f / 600.0f);
+    SpectrumAxesScene scene;
+
+    AnnotationOverlay(AnnotationStyle style, float x0, float x1, float z0, float z1, const QString &label)
+    {
+        scene.valid = true;
+        scene.axes = {0.0, 1.0, -500.0, 500.0, 10, 10};
+        scene.parts.frequency = false;
+        scene.parts.time = false;
+        scene.parts.power = PowerScale::None;
+        scene.heightScale = 0.3f;
+        scene.annotationStyle = style;
+        scene.labelHeight = 0.4f;
+        SceneAnnotation annotation;
+        annotation.box.x0 = x0;
+        annotation.box.x1 = x1;
+        annotation.box.z0 = z0;
+        annotation.box.z1 = z1;
+        annotation.box.color = QColor(0, 200, 83);
+        annotation.box.label = label;
+        // A flat outline at the Height, for Outlines; cages ignore it.
+        for (int step = 0; step < 40; ++step) {
+            const float along = step / 10.0f;
+            const int edge = step / 10;
+            const float t = along - edge;
+            const float x = edge == 0 ? x0 + (x1 - x0) * t : edge == 1 ? x1 : edge == 2 ? x1 - (x1 - x0) * t : x0;
+            const float z = edge == 0 ? z0 : edge == 1 ? z0 + (z1 - z0) * t : edge == 2 ? z1 : z1 - (z1 - z0) * t;
+            annotation.outline.emplace_back(x, 0.3f, z);
+        }
+        annotation.labelFoot = QVector3D((x0 + x1) / 2, 0.3f, (z0 + z1) / 2);
+        scene.annotations.push_back(annotation);
+    }
+
+    QImage render() const
+    {
+        Spectrum3DOverlay overlay(nullptr);
+        overlay.resize(800, 600);
+        overlay.setCamera(viewProjection, camera.eye());
+        overlay.setScenes({scene}, {QMatrix4x4()});
+        QImage image(800, 600, QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        overlay.render(&image);
+        return image;
+    }
+
+    QPointF pixelOf(QVector3D point) const
+    {
+        const QVector4D clip = viewProjection * QVector4D(point, 1.0f);
+        return QPointF((clip.x() / clip.w() + 1.0) / 2.0 * 800, (1.0 - clip.y() / clip.w()) / 2.0 * 600);
+    }
+};
+
+// Whether a pixel near the point is mostly the boxes' green.
+bool greenNear(const QImage &image, QPointF point)
+{
+    for (int y = int(point.y()) - 3; y <= int(point.y()) + 3; ++y)
+        for (int x = int(point.x()) - 3; x <= int(point.x()) + 3; ++x) {
+            if (!image.rect().contains(x, y))
+                continue;
+            const QColor colour = QColor::fromRgba(image.pixel(x, y));
+            if (colour.alpha() > 60 && colour.green() > 120 && colour.red() < 90)
+                return true;
+        }
+    return false;
+}
+
+// Whether a pixel near the point is the label pill's dark fill.
+bool pillNear(const QImage &image, QPointF point)
+{
+    for (int y = int(point.y()) - 2; y <= int(point.y()) + 2; ++y)
+        for (int x = int(point.x()) - 2; x <= int(point.x()) + 2; ++x) {
+            if (!image.rect().contains(x, y))
+                continue;
+            const QColor colour = QColor::fromRgba(image.pixel(x, y));
+            if (colour.alpha() > 150 && colour.red() < 40 && colour.green() < 40 && colour.blue() < 40)
+                return true;
+        }
+    return false;
+}
+
+int paintedWidth(const QImage &image)
+{
+    int left = image.width();
+    int right = -1;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (qAlpha(image.pixel(x, y)) > 0) {
+                left = std::min(left, x);
+                right = std::max(right, x);
+            }
+    return right < left ? 0 : right - left + 1;
+}
+
+void test_annotations_set_off_paint_nothing()
+{
+    const AnnotationOverlay overlay(AnnotationStyle::Off, 0.3f, 0.7f, 0.3f, 0.7f, QStringLiteral("frame"));
+
+    const QImage image = overlay.render();
+
+    require(paintedWidth(image) == 0, "annotations set to Off were painted");
+}
+
+void test_outlines_lie_on_the_surface_and_cages_stand_from_the_floor()
+{
+    const AnnotationOverlay outlines(AnnotationStyle::Outlines, 0.3f, 0.7f, 0.3f, 0.7f, QString());
+    const AnnotationOverlay cages(AnnotationStyle::Cages, 0.3f, 0.7f, 0.3f, 0.7f, QString());
+    const QPointF nearTop = outlines.pixelOf({0.3f, 0.3f, 0.7f});
+    const QPointF nearFloor = outlines.pixelOf({0.3f, 0.0f, 0.7f});
+    const QPointF upright = outlines.pixelOf({0.3f, 0.15f, 0.7f});
+
+    const QImage outlined = outlines.render();
+    const QImage caged = cages.render();
+
+    require(greenNear(outlined, nearTop) && !greenNear(outlined, nearFloor),
+            "an outline was not drawn on the surface alone, in its box's colour");
+    require(greenNear(caged, nearTop) && greenNear(caged, nearFloor) && greenNear(caged, upright),
+            "a cage did not stand from the floor to the Height in its box's colour");
+}
+
+void test_an_outline_keeps_a_bump_along_its_edge()
+{
+    AnnotationOverlay overlay(AnnotationStyle::Outlines, 0.3f, 0.7f, 0.3f, 0.7f, QString());
+    QVector3D &bump = overlay.scene.annotations[0].outline[5];
+    bump.setY(0.5f);
+
+    const QImage image = overlay.render();
+
+    require(greenNear(image, overlay.pixelOf(bump)), "an outline cut across a bump on its edge");
+}
+
+void test_a_label_floats_above_its_box_on_a_leader_line()
+{
+    const AnnotationOverlay overlay(AnnotationStyle::Cages, 0.3f, 0.7f, 0.3f, 0.7f, QStringLiteral("frame"));
+    const QPointF foot = overlay.pixelOf({0.5f, 0.3f, 0.5f});
+    const QPointF anchor = overlay.pixelOf({0.5f, 0.4f, 0.5f});
+
+    const QImage image = overlay.render();
+
+    require(paintedNear(image, (foot + anchor) / 2), "no leader line ran from the box up to its label");
+    require(pillNear(image, anchor - QPointF(0, 3)) && pillNear(image, anchor - QPointF(10, 3)),
+            "no label was drawn above the box");
+}
+
+void test_a_long_label_is_elided()
+{
+    const AnnotationOverlay overlay(AnnotationStyle::Cages, 0.49f, 0.51f, 0.49f, 0.51f,
+                                    QString(300, QLatin1Char('W')));
+
+    const QImage image = overlay.render();
+
+    require(paintedWidth(image) <= annotationLabelMaximumWidth + 20, "a long label was not elided");
+}
+
+void test_a_label_paints_the_same_after_the_surface_count_changes()
+{
+    AnnotationOverlay setup(AnnotationStyle::Cages, 0.49f, 0.51f, 0.49f, 0.51f, QString(300, QLatin1Char('W')));
+    QFont font;
+    font.setPointSizeF(16.0);
+    const auto paint = [&](Spectrum3DOverlay &overlay, int surfaces) {
+        overlay.setScenes(std::vector<SpectrumAxesScene>(surfaces, setup.scene),
+                          std::vector<QMatrix4x4>(surfaces, QMatrix4x4()));
+        QImage image(800, 600, QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        overlay.render(&image);
+        return image;
+    };
+    Spectrum3DOverlay fresh(nullptr);
+    Spectrum3DOverlay reused(nullptr);
+    for (Spectrum3DOverlay *overlay : {&fresh, &reused}) {
+        overlay->resize(800, 600);
+        overlay->setFont(font);
+        overlay->setCamera(setup.viewProjection, setup.camera.eye());
+    }
+    paint(reused, 3);
+
+    const QImage after = paint(reused, 1);
+
+    // The axes shrink the painter's font for each surface, which used to reach the labels and their cache.
+    require(after == paint(fresh, 1), "a label painted differently after three surfaces had been shown");
+}
+
+// Rows of the label pill's dark fill in the column through the pill's centre.
+int pillHeight(const QImage &image, int x)
+{
+    int rows = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        const QColor colour = QColor::fromRgba(image.pixel(x, y));
+        if (colour.alpha() > 150 && colour.red() < 40 && colour.green() < 40 && colour.blue() < 40)
+            ++rows;
+    }
+    return rows;
+}
+
+void test_a_label_with_fields_shows_each_on_its_own_line()
+{
+    const AnnotationOverlay single(AnnotationStyle::Cages, 0.45f, 0.55f, 0.45f, 0.55f, QStringLiteral("802.11b #277"));
+    const AnnotationOverlay fields(AnnotationStyle::Cages, 0.45f, 0.55f, 0.45f, 0.55f,
+                                   QStringLiteral("802.11b #277 | Beacon | TX fc:3d:73:d7:9e:09 | ")
+                                       + QString(300, QLatin1Char('W')));
+    const int centre = int(single.pixelOf(QVector3D(0.5f, 0.4f, 0.5f)).x());
+
+    const QImage one = single.render();
+    const QImage four = fields.render();
+
+    require(pillHeight(four, centre) > 3 * pillHeight(one, centre), "a label's fields were not on lines of their own");
+    require(paintedWidth(four) <= annotationLabelMaximumWidth + 20, "a long field was not elided");
+}
+
+void test_a_stacked_label_hangs_below_the_layer_above()
+{
+    AnnotationOverlay overlay(AnnotationStyle::Cages, 0.45f, 0.55f, 0.45f, 0.55f, QStringLiteral("frame"));
+    overlay.scene.labelHeight = 0.34f;
+    overlay.scene.labelCeiling = 0.35f;
+    const QPointF ceiling = overlay.pixelOf(QVector3D(0.5f, 0.35f, 0.5f));
+
+    const QImage image = overlay.render();
+
+    int top = image.height();
+    for (int y = 0; y < image.height() && top == image.height(); ++y)
+        if (pillNear(image, QPointF(ceiling.x(), y)))
+            top = y;
+    require(top < image.height(), "the stacked label was not drawn");
+    require(top >= ceiling.y() - 3, "a stacked label rose into the layer above");
+}
+
+void test_an_outline_keeps_its_corners_when_small()
+{
+    AnnotationOverlay overlay(AnnotationStyle::Outlines, 0.49f, 0.51f, 0.49f, 0.51f, QString());
+    // 400 points, so a box this small is drawn from every 40th or so, and the corner at 100 falls between.
+    std::vector<QVector3D> &outline = overlay.scene.annotations[0].outline;
+    outline.clear();
+    for (int step = 0; step < 400; ++step) {
+        const int edge = step / 100;
+        const float t = (step % 100) / 100.0f;
+        const float x = edge == 0 ? 0.49f + 0.02f * t : edge == 1 ? 0.51f : edge == 2 ? 0.51f - 0.02f * t : 0.49f;
+        const float z = edge == 0 ? 0.49f : edge == 1 ? 0.49f + 0.02f * t : edge == 2 ? 0.51f : 0.51f - 0.02f * t;
+        outline.emplace_back(x, 0.3f, z);
+    }
+    QVector3D &corner = outline[100];
+    corner.setY(0.36f);
+
+    const QImage image = overlay.render();
+
+    require(greenNear(image, overlay.pixelOf(corner)), "a small outline cut off one of its corners");
+}
+
+void test_the_view_drapes_annotations_and_floats_their_labels()
+{
+    Spectrum3DView view;
+    view.resize(800, 600);
+    view.setPowerRange(-100, 0);
+    view.setHeightScale(0.3f);
+    view.setGrid(0, 4, 4, std::vector<float>(16, 0.0f));
+    AnnotationBox box;
+    box.x0 = 0.25f;
+    box.x1 = 0.75f;
+    box.z0 = 0.25f;
+    box.z1 = 0.75f;
+    box.label = QStringLiteral("frame");
+
+    view.setAnnotationStyle(AnnotationStyle::Outlines);
+    view.setAnnotations(0, {box});
+
+    const auto &outlined = view.axesScene(0).annotations;
+    require(outlined.size() == 1 && !outlined[0].outline.empty()
+                && std::abs(outlined[0].outline[0].y() - (0.3f + annotationLift)) < 1e-4f
+                && std::abs(outlined[0].labelFoot.y() - (0.3f + annotationLift)) < 1e-4f,
+            "the outline or its label's foot was not on the surface");
+    view.setCells(0, std::vector<float>(16, -50.0f));
+    require(std::abs(view.axesScene(0).annotations[0].outline[0].y() - (0.15f + annotationLift)) < 1e-4f,
+            "the outline did not follow new heights");
+    view.setAnnotationStyle(AnnotationStyle::Cages);
+    require(view.axesScene(0).annotationStyle == AnnotationStyle::Cages
+                && std::abs(view.axesScene(0).annotations[0].labelFoot.y() - 0.3f) < 1e-4f,
+            "a cage's label did not stand on its top");
+    view.setSurfaceCount(3);
+    view.setLayout(SpectrumLayout::Stacked);
+    require(std::abs(view.axesScene(0).labelHeight - annotationLabelHeight(SpectrumLayout::Stacked, 3, 0.3f)) < 1e-6f,
+            "stacked labels did not float at the stacked height");
+    require(view.axesScene(0).labelCeiling == 0.0f
+                && std::abs(view.axesScene(1).labelCeiling
+                            - annotationLabelCeiling(SpectrumLayout::Stacked, 3, 1, 0.3f)) < 1e-6f,
+            "stacked layers did not get the floor of the layer above as their label ceiling");
+}
+
+QComboBox *annotationsBox(const ThreeChannelFixture &fixture)
+{
+    return fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dAnnotations"));
+}
+
+// An annotation over -200 to +200 Hz (the channels are 1 kHz wide around 0).
+Annotation frameAnnotation(size_t first, size_t last, const QString &label, const QString &comment = QString())
+{
+    return Annotation({first, last}, {-200.0, 200.0}, label, comment, QString(), 0.0);
+}
+
+void test_the_annotations_control_offers_off_outlines_and_cages()
+{
+    ThreeChannelFixture fixture;
+
+    QComboBox *styles = annotationsBox(fixture);
+
+    require(styles != nullptr && styles->count() == 3 && styles->itemText(0) == "Off"
+                && styles->itemText(1) == "Outlines" && styles->itemText(2) == "Cages"
+                && styles->currentText() == "Outlines",
+            "the Annotations control did not offer Off, Outlines and Cages, starting on Outlines");
+}
+
+void test_each_surface_shows_its_own_channels_annotations()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[1]->annotationList.push_back(frameAnnotation(20000, 40000, QStringLiteral("B frame")));
+    fixture.panel->refreshAnnotations();
+
+    fixture.choose(1);
+
+    require(fixture.view->axesScene(0).annotations.empty() && fixture.view->axesScene(2).annotations.empty(),
+            "a surface showed another channel's annotation");
+    const auto &shown = fixture.view->axesScene(1).annotations;
+    require(shown.size() == 1 && shown[0].box.label == "B frame" && std::abs(shown[0].box.z0 - 0.2f) < 0.02f
+                && std::abs(shown[0].box.x0 - 0.3f) < 0.02f
+                && fixture.view->axesScene(1).annotationStyle == AnnotationStyle::Outlines,
+            "channel B's surface did not show its annotation in place as an outline");
+}
+
+void test_transmitter_colours_are_offered_only_when_annotations_name_transmitters()
+{
+    ThreeChannelFixture fixture;
+    auto *colours = fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dAnnotationColors"));
+    require(colours != nullptr && colours->count() == 2 && colours->itemText(0) == "File colours"
+                && colours->itemText(1) == "Transmitters" && colours->currentIndex() == 0,
+            "the colour control did not offer file and transmitter colours, starting on file colours");
+    fixture.sources[1]->annotationList.push_back(frameAnnotation(20000, 40000, QStringLiteral("ACK | RX aa")));
+    fixture.panel->refreshAnnotations();
+    require(!colours->isEnabled(), "transmitter colours were offered with no transmitter named");
+
+    fixture.sources[1]->annotationList.push_back(frameAnnotation(50000, 60000, QStringLiteral("Beacon | TX aa")));
+    fixture.panel->refreshAnnotations();
+
+    require(colours->isEnabled(), "transmitter colours were not offered once an annotation named a transmitter");
+}
+
+void test_transmitter_colours_match_across_channels_and_grey_the_rest()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(20000, 30000, QStringLiteral("Data | TX bb")));
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(35000, 40000, QStringLiteral("ACK | RX bb")));
+    fixture.sources[1]->annotationList.push_back(frameAnnotation(20000, 30000, QStringLiteral("Beacon | TX aa")));
+    fixture.sources[1]->annotationList.push_back(frameAnnotation(32000, 40000, QStringLiteral("Data | TX bb")));
+    fixture.panel->refreshAnnotations();
+    fixture.choose(1);
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
+    const auto colour = [&](int surface, int box) { return fixture.view->axesScene(surface).annotations[box].box.color; };
+
+    auto *colours = fixture.panel->findChild<QComboBox *>(QStringLiteral("spectrum3dAnnotationColors"));
+    require(colours != nullptr, "there was no colour control");
+
+    colours->setCurrentIndex(1);
+
+    require(fixture.view->axesScene(0).annotations.size() == 2 && fixture.view->axesScene(1).annotations.size() == 2,
+            "the boxes were not all shown");
+    require(colour(0, 0) == colour(1, 1) && colour(1, 0) != colour(0, 0),
+            "one transmitter's colour differed between channels, or two transmitters shared one");
+    require(colour(1, 0) != noTransmitterColor, "a transmitter named only on the second channel was grey");
+    require(colour(0, 1) == noTransmitterColor, "a box naming no transmitter was not grey");
+    require(requests.count() == 0, "changing colours built a grid");
+}
+
+void test_the_time_scrollbar_shows_only_while_the_panel_floats()
+{
+    ThreeChannelFixture fixture;
+    auto *scrollBar = fixture.panel->findChild<QScrollBar *>(QStringLiteral("spectrum3dTimeScroll"));
+    require(scrollBar != nullptr && scrollBar->isHidden(), "the time scrollbar showed while the panel was docked");
+
+    fixture.panel->setFloating(true);
+    require(!scrollBar->isHidden(), "the time scrollbar was hidden while the panel floated");
+    fixture.panel->setFloating(false);
+
+    require(scrollBar->isHidden(), "the time scrollbar came back when the panel was docked again");
+}
+
+void test_annotation_changes_redraw_without_building()
+{
+    ThreeChannelFixture fixture;
+    QSignalSpy requests(fixture.panel, &Spectrum3DPanel::gridRequested);
+    const auto boxes = [&] { return fixture.view->axesScene(0).annotations.size(); };
+
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(20000, 40000, QStringLiteral("drawn")));
+    fixture.panel->refreshAnnotations();
+    require(boxes() == 1, "a new annotation did not appear");
+    fixture.panel->setAnnotationsEnabled(false);
+    require(boxes() == 0, "annotations stayed with the annotations checkbox unticked");
+    fixture.panel->setAnnotationsEnabled(true);
+    fixture.panel->setAnnotationVisibilityFilter(true, {QSet<int>()});
+    require(boxes() == 0, "an annotation the timeline filtered out was shown");
+    fixture.panel->setAnnotationVisibilityFilter(true, {QSet<int>{0}});
+    require(boxes() == 1, "an annotation the timeline let through was not shown");
+    annotationsBox(fixture)->setCurrentIndex(2);
+    require(fixture.view->axesScene(0).annotationStyle == AnnotationStyle::Cages, "choosing Cages did not draw cages");
+    annotationsBox(fixture)->setCurrentIndex(0);
+    require(fixture.view->axesScene(0).annotationStyle == AnnotationStyle::Off, "choosing Off did not hide them");
+
+    require(requests.count() == 0, "an annotation change built a grid");
+}
+
+void test_hovering_inside_a_box_names_it_and_shows_its_comment()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(
+        frameAnnotation(20000, 40000, QStringLiteral("802.11b #279"), QStringLiteral("Bad FCS")));
+    fixture.panel->refreshAnnotations();
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+    const int rows = fixture.view->axesScene(0).axes.rows;
+    const int columns = fixture.view->axesScene(0).axes.columns;
+
+    emit fixture.view->hoverChanged(true, 0, rows * 3 / 10, columns / 2);
+
+    require(readout->text().endsWith("802.11b #279"), "the readout did not name the hovered annotation");
+    require(QToolTip::text() == "Bad FCS", "the hovered annotation's comment was not shown");
+    emit fixture.view->hoverChanged(true, 0, rows * 8 / 10, columns / 2);
+    require(!readout->text().contains("802.11b"), "a cell outside the box was named after it");
+}
+
+void test_unticked_comments_hide_the_3d_comment_tooltip()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(
+        frameAnnotation(20000, 40000, QStringLiteral("802.11b #279"), QStringLiteral("Bad FCS")));
+    fixture.panel->refreshAnnotations();
+    fixture.panel->setAnnotationCommentsEnabled(false);
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+    const int rows = fixture.view->axesScene(0).axes.rows;
+    const int columns = fixture.view->axesScene(0).axes.columns;
+    QToolTip::hideText();
+
+    emit fixture.view->hoverChanged(true, 0, rows * 3 / 10, columns / 2);
+
+    require(readout->text().endsWith("802.11b #279"), "the readout stopped naming the annotation");
+    require(QToolTip::text().isEmpty(), "a comment tooltip showed with comments unticked");
+}
+
+void test_the_readout_drops_a_label_once_annotations_are_hidden()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(20000, 40000, QStringLiteral("802.11b #279")));
+    fixture.panel->refreshAnnotations();
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+    const int rows = fixture.view->axesScene(0).axes.rows;
+    const int columns = fixture.view->axesScene(0).axes.columns;
+    emit fixture.view->hoverChanged(true, 0, rows * 3 / 10, columns / 2);
+
+    fixture.panel->setAnnotationsEnabled(false);
+
+    require(!readout->text().contains("802.11b"), "the readout kept a hidden annotation's label");
+}
+
+void test_an_unlabelled_box_adds_nothing_to_the_readout()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(20000, 40000, QString()));
+    fixture.panel->refreshAnnotations();
+    auto *readout = fixture.panel->findChild<QLabel *>(QStringLiteral("spectrum3dHover"));
+    const int rows = fixture.view->axesScene(0).axes.rows;
+    const int columns = fixture.view->axesScene(0).axes.columns;
+
+    emit fixture.view->hoverChanged(true, 0, rows * 3 / 10, columns / 2);
+
+    require(!readout->text().endsWith(QLatin1Char(' ')), "an unlabelled box left trailing spaces in the readout");
+}
+
+void test_annotation_boxes_move_with_a_playing_frame()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->annotationList.push_back(frameAnnotation(390000, 395000, QStringLiteral("late")));
+    fixture.play(400000);
+    require(fixture.view->axesScene(0).annotations.size() == 1, "a playing frame lost its annotation");
+    const float before = fixture.view->axesScene(0).annotations[0].box.z0;
+
+    fixture.play(403000);
+
+    require(fixture.view->axesScene(0).annotations.size() == 1
+                && fixture.view->axesScene(0).annotations[0].box.z0 < before - 0.01f,
+            "the annotation did not move back as playback scrolled forward");
+}
+
 void test_hovering_the_third_surface_names_its_channel()
 {
     ThreeChannelFixture fixture;
@@ -1477,6 +1967,27 @@ int main(int argc, char **argv)
         test_fewer_channels_drop_the_surfaces_of_channels_gone();
         test_the_layout_control_shows_only_with_several_channels();
         test_the_shared_time_axis_stays_on_the_outer_edge_side_by_side();
+        test_annotations_set_off_paint_nothing();
+        test_outlines_lie_on_the_surface_and_cages_stand_from_the_floor();
+        test_an_outline_keeps_a_bump_along_its_edge();
+        test_a_label_floats_above_its_box_on_a_leader_line();
+        test_a_long_label_is_elided();
+        test_a_label_paints_the_same_after_the_surface_count_changes();
+        test_a_stacked_label_hangs_below_the_layer_above();
+        test_a_label_with_fields_shows_each_on_its_own_line();
+        test_an_outline_keeps_its_corners_when_small();
+        test_the_view_drapes_annotations_and_floats_their_labels();
+        test_the_annotations_control_offers_off_outlines_and_cages();
+        test_each_surface_shows_its_own_channels_annotations();
+        test_annotation_changes_redraw_without_building();
+        test_the_time_scrollbar_shows_only_while_the_panel_floats();
+        test_transmitter_colours_are_offered_only_when_annotations_name_transmitters();
+        test_transmitter_colours_match_across_channels_and_grey_the_rest();
+        test_hovering_inside_a_box_names_it_and_shows_its_comment();
+        test_annotation_boxes_move_with_a_playing_frame();
+        test_unticked_comments_hide_the_3d_comment_tooltip();
+        test_the_readout_drops_a_label_once_annotations_are_hidden();
+        test_an_unlabelled_box_adds_nothing_to_the_readout();
         test_spectrogram_hover_marks_the_matching_surface();
         test_playing_scrolls_every_channel();
         test_back_to_single_shows_the_chosen_channel_and_the_starting_view();

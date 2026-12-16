@@ -17,6 +17,13 @@ inline QString &prefix()
     return value;
 }
 
+// Set once the namespace is settled, by --sigmf-namespace or an accepted suggestion; nothing is suggested after.
+inline bool &settled()
+{
+    static bool value = false;
+    return value;
+}
+
 inline QString key(const QString &name)
 {
     return prefix() + QLatin1Char(':') + name;

@@ -290,7 +290,8 @@ choose **Copy Value**. Copying an array or object copies it as JSON.
 
 **View → Periodogram** (`Ctrl+Shift+P`) opens a panel that plays the recording
 back in time and plots the power spectrum (dB against frequency) at a playhead.
-While the panel is open, a white playhead line is drawn on the spectrogram.
+While this panel or the 3D Spectrum panel is on screen, a white playhead line is
+drawn on the spectrogram. A panel tabbed behind another isn't on screen.
 
 | Control | Effect |
 |---|---|
@@ -311,7 +312,8 @@ window; it then stays docked when you close and reopen it.
   pointer. A dashed line marks the frequency, a dot marks each trace's value,
   and a box near the pointer lists the frequency and each channel's power in dB.
   Both snap to the nearest FFT bin and update during playback.
-- **Click** the spectrogram to move the playhead there. Dragging still pans.
+- **Click** the spectrogram to move the playhead there; during playback the
+  click also stops it. Dragging still pans.
 - **Hovering** the spectrogram while paused shows the spectrum under the pointer.
   Moving the pointer off the spectrogram returns to the playhead.
 - During playback the spectrogram scrolls to keep the playhead in view.
@@ -369,21 +371,46 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
   orbit. Frequencies are absolute or relative to match the spectrogram's
   setting, and the frequency override applies. With several channels, the
   top-left corner names the one shown.
+- **Annotations** draws the recording's annotation boxes on the surface:
+  **Outlines** drapes each box's edges on the surface, and **Cages** stands each
+  box from the floor to Power max. **Off** hides them in 3D only. The 3D shows
+  the same annotations as the spectrogram: none while the Controls dock's
+  annotations checkbox is unticked, and only those the annotation timeline's
+  filters let through. State lanes (invalid data, calibration) and full-height
+  markers (context, state events) are not drawn in 3D. Each box takes the
+  annotation's own colour from the file (`<namespace>:color`, for example
+  `gungnir:color` with `--sigmf-namespace gungnir`), or the spectrogram's
+  colour if it has none. When annotations name transmitters, the control
+  beside **Annotations** can switch to **Transmitters**: each transmitter gets
+  its own colour, the same on every channel, and boxes naming none are grey.
+  The transmitter is the annotation's `<namespace>:tx_id`, or else a `TX <id>`
+  field in its label (as in `802.11b #277 | Beacon | TX fc:3d:73:d7:9e:09`).
+  Labels float above their boxes on a thin line, each
+  field of the label (split at " | ") on its own line, a long field cut short
+  with "…". Where labels would overlap, the nearest is drawn
+  and the others are left out; hovering a box still names it. Annotations you
+  draw or edit in the spectrogram appear in 3D at once.
 - Hover over the surface to mark a cell; the line under the surface reads its
   frequency, time and power, the power being the dB the cell's height and
-  color come from. A crosshair marks the same point in the spectrogram, and
-  hovering the spectrogram marks its point on the surface the same way.
-- The scrollbar under the surface moves through the recording, its handle as
-  long as the window; **Alt+wheel** (Option+wheel on a Mac) over the surface
-  steps a tenth of the window, toward you for later. Either one scrolls the
-  spectrogram too. While playing, they move the playhead instead, and playback
+  color come from, and the label of the annotation box it lies in, if any (the
+  smallest, where boxes overlap). With **Comments** ticked in the Controls dock,
+  a tooltip shows that annotation's comment, as in the spectrogram. A crosshair
+  marks the same point in the spectrogram, and hovering the spectrogram marks
+  its point on the surface the same way.
+- While the panel floats, a scrollbar under the surface moves through the
+  recording, its handle as long as the window; docked, it is hidden, since the
+  spectrogram beside it does the same. Wherever the panel is, **Alt+wheel**
+  (Option+wheel on a Mac) over the surface steps a tenth of the window, toward
+  you for later. Either one scrolls the spectrogram too. While playing, they move the playhead instead, and playback
   carries on from there.
 - Drag to orbit, Shift+drag or right-drag to pan, and use the wheel to zoom.
   Double-click or **Reset view** returns to the starting view. **Height** sets
   how far Power max stands above Power min.
 - When the panel floats in its own window, double-clicking its title bar fills
   the screen with it, and double-clicking again restores its size. To dock it,
-  drag it onto the main window.
+  drag it onto the main window. **View → Periodogram and 3D Side by Side** docks
+  the Periodogram and the 3D Spectrum across the top of the main window, side by
+  side at equal widths, opening whichever is closed.
 - The badge at the top right reads **MAX HOLD** when every FFT in the window is
   in the surface; each cell holds the loudest power that falls in it, as the
   zoomed-out spectrogram does. A wide window first shows a quick preview built
@@ -416,7 +443,7 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
 | `Ctrl+Shift+P` | Anywhere | Show or hide the Periodogram panel |
 | `Space` | Anywhere | Play or pause the periodogram playback |
 | `Ctrl+Shift+D` | Anywhere | Show or hide the 3D Spectrum panel |
-| Click | Spectrogram | Move the periodogram playhead |
+| Click | Spectrogram | Move the periodogram playhead, stopping playback |
 | Shift+drag | Spectrogram | Draw a box and add an annotation |
 | Drag an edge or corner of your annotation | Spectrogram | Resize it |
 | Drag inside your annotation | Spectrogram | Move it, onto another channel if dropped there |
@@ -440,6 +467,12 @@ show richer annotations. The keys use the `mc:` namespace by default, for
 example `mc:event`. To read files that use another namespace, start
 inspectrum-mc with `--sigmf-namespace <name>`; for example,
 `--sigmf-namespace acme` reads `acme:event`.
+
+Without `--sigmf-namespace`, if a file you open or add has none of these keys
+under the namespace being read but does have them under another, inspectrum-mc
+asks whether to read that one instead, naming it. **Yes** reads it for the rest
+of the session; **No** opens the file without its extension keys and doesn't
+offer that name again.
 
 Every key is optional. Files without them open normally.
 
@@ -472,6 +505,8 @@ Read from each entry in a recording's `annotations` array.
 | `mc:event` | string | Event type; see the next table. |
 | `mc:datetime` | string, ISO 8601 UTC | Shown in the **UTC Time** column and used to calculate **Hover UTC**. |
 | `mc:packet_datetime` | string, ISO 8601 UTC | Read, but not currently displayed. |
+| `mc:color` | string, a colour such as `#32E875` | The box's colour in the 3D Spectrum panel. |
+| `mc:tx_id` | string | The transmitter, for colouring 3D boxes by transmitter. Without it, a `TX <id>` field in `core:label` is used. |
 | `mc:gps` | object | GPS fix, shown in the Comment column for `gps` events and for `pps` events without a `core:comment`. Fields: `fix_datetime`, `latitude_degrees`, `longitude_degrees`, `altitude_meters`, `speed_over_ground_meters_per_second`, `heading_degrees`, `track_degrees`. |
 | `mc:gps_status` | object | GPS receiver state for `gps` and `pps` events. Fields: `state_name` (e.g. `locked`, `holdover`) and `geolocation_valid` (boolean). |
 | `mc:ins` | object | Inertial navigation fix for `navigation` events, with the same fields as `mc:gps`. When `fix_datetime` can be placed on the timeline, the event is drawn at the fix time rather than at the annotation's sample. |

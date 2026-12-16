@@ -6,8 +6,13 @@
 
 #include "spectrum3doverlay.h"
 
+#include <QEvent>
+#include <QFontMetrics>
+#include <QLineF>
 #include <QPainter>
+#include <QPolygonF>
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace {
@@ -196,13 +201,182 @@ void Spectrum3DOverlay::setCamera(const QMatrix4x4 &newViewProjection, QVector3D
     update();
 }
 
+namespace {
+
+// A point's pixel, or false if it is behind the camera.
+bool projectToPixel(const QMatrix4x4 &viewProjection, QSizeF size, QVector3D point, QPointF &pixel)
+{
+    const QVector4D clip = viewProjection * QVector4D(point, 1.0f);
+    if (clip.w() <= 1e-6f)
+        return false;
+    pixel = QPointF((clip.x() / clip.w() + 1.0) / 2.0 * size.width(), (1.0 - clip.y() / clip.w()) / 2.0 * size.height());
+    return true;
+}
+
+void paintAnnotationBox(QPainter &painter, QSizeF size, const QMatrix4x4 &viewProjection, AnnotationStyle style,
+                        float heightScale, const SceneAnnotation &annotation)
+{
+    const QColor colour = annotation.box.color;
+    if (style == AnnotationStyle::Outlines) {
+        const std::vector<QVector3D> &points = annotation.outline;
+        if (points.size() < 4)
+            return;
+        // Points about 3 px apart on screen: a whole recording's boxes are small, and projecting every point of each
+        // costs more than drawing it.
+        const size_t quarter = points.size() / 4;
+        QPointF corners[4];
+        for (int corner = 0; corner < 4; ++corner)
+            if (!projectToPixel(viewProjection, size, points[corner * quarter], corners[corner]))
+                return;
+        double perimeter = 0.0;
+        for (int corner = 0; corner < 4; ++corner) {
+            const QPointF side = corners[(corner + 1) % 4] - corners[corner];
+            perimeter += std::hypot(side.x(), side.y());
+        }
+        const size_t stride = std::max<size_t>(
+            1, std::min<size_t>(quarter, static_cast<size_t>(3.0 * points.size() / std::max(1.0, perimeter))));
+        QPolygonF outline;
+        for (int edge = 0; edge < 4; ++edge) {
+            const size_t end = edge == 3 ? points.size() : (edge + 1) * quarter;
+            for (size_t at = edge * quarter; at < end; at += stride) {
+                QPointF pixel;
+                if (!projectToPixel(viewProjection, size, points[at], pixel))
+                    return;
+                outline << pixel;
+            }
+        }
+        // An antialiased translucent fill costs as much as everything else together when boxes crowd.
+        QColor fill = colour;
+        fill.setAlpha(40);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(fill);
+        painter.drawPolygon(outline);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(colour, 1.0));
+        painter.drawPolygon(outline);
+        return;
+    }
+    const std::array<QVector3D, 8> corners = cageCorners(annotation.box, heightScale);
+    std::array<QPointF, 8> pixels;
+    for (int corner = 0; corner < 8; ++corner)
+        if (!projectToPixel(viewProjection, size, corners[corner], pixels[corner]))
+            return;
+    QColor faint = colour;
+    faint.setAlpha(150);
+    // Antialiased lines wider than 1 px take Qt's much slower stroker.
+    painter.setPen(QPen(faint, 1.0));
+    QLineF lines[12];
+    for (int corner = 0; corner < 4; ++corner) {
+        const int next = (corner + 1) % 4;
+        lines[corner * 3] = QLineF(pixels[corner], pixels[next]);
+        lines[corner * 3 + 1] = QLineF(pixels[corner + 4], pixels[next + 4]);
+        lines[corner * 3 + 2] = QLineF(pixels[corner], pixels[corner + 4]);
+    }
+    painter.drawLines(lines, 12);
+}
+
+struct PlacedLabel
+{
+    QString text;
+    QColor colour;
+    QPointF foot;
+};
+
+} // namespace
+
+void paintSpectrumAnnotations(QPainter &painter, QSizeF size, const QMatrix4x4 &viewProjection, QVector3D eye,
+                              const std::vector<SpectrumAxesScene> &scenes, const std::vector<QMatrix4x4> &models,
+                              QHash<QString, ElidedLabel> &labelCache)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QFontMetrics metrics = painter.fontMetrics();
+    std::vector<LabelCandidate> candidates;
+    std::vector<PlacedLabel> labels;
+    for (size_t index = 0; index < scenes.size() && index < models.size(); ++index) {
+        const SpectrumAxesScene &scene = scenes[index];
+        if (!scene.valid || scene.annotationStyle == AnnotationStyle::Off)
+            continue;
+        const QMatrix4x4 surfaceProjection = viewProjection * models[index];
+        for (const SceneAnnotation &annotation : scene.annotations) {
+            paintAnnotationBox(painter, size, surfaceProjection, scene.annotationStyle, scene.heightScale, annotation);
+            if (annotation.box.label.isEmpty())
+                continue;
+            const QVector3D anchor((annotation.box.x0 + annotation.box.x1) / 2, scene.labelHeight,
+                                   (annotation.box.z0 + annotation.box.z1) / 2);
+            QPointF anchorPixel;
+            QPointF footPixel;
+            if (!projectToPixel(surfaceProjection, size, anchor, anchorPixel)
+                || !projectToPixel(surfaceProjection, size, annotation.labelFoot, footPixel))
+                continue;
+            auto cached = labelCache.find(annotation.box.label);
+            if (cached == labelCache.end()) {
+                // Labels come from files, so keep the cache bounded.
+                if (labelCache.size() > 8192)
+                    labelCache.clear();
+                ElidedLabel elided;
+                QStringList lines;
+                for (const QString &line : annotationLabelLines(annotation.box.label)) {
+                    lines.push_back(metrics.elidedText(line, Qt::ElideRight, annotationLabelMaximumWidth));
+                    elided.width = std::max(elided.width, metrics.horizontalAdvance(lines.back()));
+                }
+                elided.text = lines.join(QLatin1Char('\n'));
+                elided.lines = std::max(1, static_cast<int>(lines.size()));
+                cached = labelCache.insert(annotation.box.label, elided);
+            }
+            const QString text = cached->text;
+            const double width = cached->width + 10;
+            const double height = cached->lines * metrics.height() + 4;
+            double top = anchorPixel.y() - height;
+            QPointF ceilingPixel;
+            // The gap under a stacked layer is often shorter than a pill: hang it from the layer above.
+            if (scene.labelCeiling > 0.0f
+                && projectToPixel(surfaceProjection, size, QVector3D(anchor.x(), scene.labelCeiling, anchor.z()),
+                                  ceilingPixel))
+                top = std::max(top, ceilingPixel.y());
+            candidates.push_back({QRectF(anchorPixel.x() - width / 2, top, width, height),
+                                  (models[index].map(anchor) - eye).length()});
+            labels.push_back({text, annotation.box.color, footPixel});
+        }
+    }
+    const std::vector<int> kept = placeLabels(candidates);
+    // Farthest first, so a nearer label's leader line passes over a farther one.
+    for (auto index = kept.rbegin(); index != kept.rend(); ++index) {
+        const QRectF &rect = candidates[static_cast<size_t>(*index)].rect;
+        const PlacedLabel &label = labels[static_cast<size_t>(*index)];
+        QColor leader = label.colour;
+        leader.setAlpha(170);
+        painter.setPen(QPen(leader, 1.0));
+        painter.drawLine(label.foot, QPointF(rect.center().x(), rect.bottom()));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(15, 16, 20, 200));
+        painter.drawRoundedRect(rect, 4, 4);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(label.colour.lighter(130));
+        painter.drawText(rect, Qt::AlignCenter, label.text);
+    }
+    painter.restore();
+}
+
 void Spectrum3DOverlay::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
     for (size_t index = 0; index < scenes.size() && index < models.size(); ++index) {
         const QMatrix4x4 toSurface = models[index].inverted();
         // The side is judged in the scene, not in a narrow surface's own space, or a shared axis lands on an inner edge.
+        painter.save();
         paintSpectrumAxes(painter, size(), viewProjection * models[index], toSurface.map(eye), scenes[index],
                           eye.x() < 0.5f);
+        painter.restore();
     }
+    paintSpectrumAnnotations(painter, size(), viewProjection, eye, scenes, models, labelCache);
+}
+
+void Spectrum3DOverlay::changeEvent(QEvent *event)
+{
+    if (event->type() == QEvent::FontChange)
+        labelCache.clear();
+    QWidget::changeEvent(event);
 }

@@ -36,6 +36,7 @@ list(APPEND inspectrum_sources
     amplitudedemod.cpp
     cursor.cpp
     cursors.cpp
+    dockpanels.cpp
     main.cpp
     fft.cpp
     frequencydemod.cpp
@@ -52,6 +53,7 @@ list(APPEND inspectrum_sources
     samplebuffer.cpp
     samplesource.cpp
     sigmfcollection.cpp
+    sigmfnamespace.cpp
     spectrogramcontrols.cpp
     spectrogramplot.cpp
     spectrogramcolormap.cpp
@@ -143,7 +145,7 @@ set(spectrum3d_shader_files shaders/surface.vert shaders/surface.frag)
 if (INSPECTRUM_3D_SPECTRUM)
     target_compile_definitions(inspectrum PRIVATE INSPECTRUM_3D_SPECTRUM)
     target_sources(inspectrum PRIVATE spectrum3dpanel.cpp spectrum3dview.cpp spectrum3doverlay.cpp
-        spectrum3daxes.cpp
+        spectrum3daxes.cpp spectrumannotations.cpp
         spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrumgrid.cpp spectrumwaterfall.cpp)
     target_link_libraries(inspectrum Qt6::GuiPrivate Threads::Threads)
     qt_add_shaders(inspectrum "spectrum3d_shaders"
@@ -173,6 +175,22 @@ else()
     target_link_libraries(sigmfcollection_test Qt5::Core)
 endif()
 add_test(NAME sigmfcollection_test COMMAND sigmfcollection_test)
+
+add_executable(dockpanels_test dockpanels_test.cpp dockpanels.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(dockpanels_test Qt6::Widgets)
+else()
+    target_link_libraries(dockpanels_test Qt5::Widgets)
+endif()
+add_test(NAME dockpanels_test COMMAND dockpanels_test)
+
+add_executable(sigmfnamespace_test sigmfnamespace_test.cpp sigmfnamespace.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(sigmfnamespace_test Qt6::Core)
+else()
+    target_link_libraries(sigmfnamespace_test Qt5::Core)
+endif()
+add_test(NAME sigmfnamespace_test COMMAND sigmfnamespace_test)
 
 add_executable(manualannotations_test
     manualannotations_test.cpp
@@ -394,7 +412,7 @@ endif()
 
 if (INSPECTRUM_3D_SPECTRUM)
     add_executable(spectrum3dpanel_test spectrum3dpanel_test.cpp spectrum3dpanel.cpp
-        spectrum3doverlay.cpp spectrum3daxes.cpp axisformat.cpp
+        spectrum3doverlay.cpp spectrum3daxes.cpp spectrumannotations.cpp axisformat.cpp
         spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrumgrid.cpp
         spectrumwaterfall.cpp spectrumline.cpp spectrogramcolormap.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
     target_link_libraries(spectrum3dpanel_test Qt6::Widgets Qt6::Concurrent Qt6::GuiPrivate
@@ -406,6 +424,15 @@ if (INSPECTRUM_3D_SPECTRUM)
     set_tests_properties(spectrum3dpanel_test PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+add_executable(spectrumannotations_test spectrumannotations_test.cpp spectrumannotations.cpp
+    spectrum3daxes.cpp axisformat.cpp spectrumlayout.cpp spectrumcamera.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(spectrumannotations_test Qt6::Gui)
+else()
+    target_link_libraries(spectrumannotations_test Qt5::Gui)
+endif()
+add_test(NAME spectrumannotations_test COMMAND spectrumannotations_test)
 
 add_executable(spectrum3daxes_test spectrum3daxes_test.cpp spectrum3daxes.cpp axisformat.cpp
     spectrumcamera.cpp)

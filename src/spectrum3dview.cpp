@@ -6,6 +6,7 @@
 
 #include "spectrum3dview.h"
 
+#include <QDebug>
 #include <QMouseEvent>
 #include <QWheelEvent>
 
@@ -68,6 +69,8 @@ void Spectrum3DView::setGrid(int surface, int newRows, int newColumns, const std
     target.columns = newColumns;
     target.dB = newDb;
     target.renderer->setGrid(newRows, newColumns, target.dB);
+    updateAnnotationGeometry(surface);
+    updateOverlay();
     clearHover();
     update();
 }
@@ -80,10 +83,10 @@ void Spectrum3DView::setCells(int surface, const std::vector<float> &newDb)
     target.dB = newDb;
     target.renderer->setGrid(target.rows, target.columns, target.dB);
     SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
-    if (scene.hasMarker) {
+    if (scene.hasMarker)
         scene.marker.setY(heightField(surface).heightAt(scene.marker.x(), scene.marker.z()));
-        updateOverlay();
-    }
+    updateAnnotationGeometry(surface);
+    updateOverlay();
     update();
 }
 
@@ -124,6 +127,7 @@ void Spectrum3DView::setPowerRange(int newPowerMin, int newPowerMax)
         scene.powerMin = powerMin;
         scene.powerMax = powerMax;
     }
+    updateEveryAnnotationGeometry();
     updateOverlay();
     update();
 }
@@ -135,6 +139,7 @@ void Spectrum3DView::setHeightScale(float newHeightScale)
         surface.renderer->setHeightScale(heightScale);
     for (SpectrumAxesScene &scene : scenes)
         scene.heightScale = heightScale;
+    updateEveryAnnotationGeometry();
     updatePlacements();
     if (currentLayout == SpectrumLayout::Stacked)
         resetCamera();
@@ -154,7 +159,8 @@ void Spectrum3DView::initialize(QRhiCommandBuffer *)
 {
     for (Surface &surface : surfaces)
         surface.initialized = false;
-    setToolTip(tr("Rendering with %1").arg(QString::fromLatin1(rhi()->backendName())));
+    // Logged, not a tooltip: a widget tooltip would cover the annotation comment shown on hover.
+    qInfo("3D spectrum rendering with %s", rhi()->backendName());
 }
 
 void Spectrum3DView::render(QRhiCommandBuffer *commandBuffer)
@@ -267,6 +273,54 @@ void Spectrum3DView::updatePlacements()
     updateOverlay();
 }
 
+void Spectrum3DView::setAnnotations(int surface, const std::vector<AnnotationBox> &boxes)
+{
+    if (surface < 0 || surface >= surfaceCount())
+        return;
+    surfaces[static_cast<size_t>(surface)].boxes = boxes;
+    updateAnnotationGeometry(surface);
+    updateOverlay();
+}
+
+void Spectrum3DView::setAnnotationStyle(AnnotationStyle style)
+{
+    annotationStyle = style;
+    updateEveryAnnotationGeometry();
+    updateOverlay();
+}
+
+void Spectrum3DView::updateAnnotationGeometry(int surface)
+{
+    const Surface &source = surfaces[static_cast<size_t>(surface)];
+    SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
+    scene.annotations.clear();
+    // heightAt needs two rows and two columns to interpolate between.
+    const bool hasHeights = source.rows >= 2 && source.columns >= 2
+        && source.dB.size() == static_cast<size_t>(source.rows) * source.columns;
+    if (annotationStyle == AnnotationStyle::Off || !hasHeights)
+        return;
+    const SpectrumHeightField field = heightField(surface);
+    for (const AnnotationBox &box : source.boxes) {
+        SceneAnnotation annotation;
+        annotation.box = box;
+        const float x = (box.x0 + box.x1) / 2;
+        const float z = (box.z0 + box.z1) / 2;
+        if (annotationStyle == AnnotationStyle::Outlines) {
+            annotation.outline = drapedOutline(box, field);
+            annotation.labelFoot = QVector3D(x, field.heightAt(x, z) + annotationLift, z);
+        } else {
+            annotation.labelFoot = QVector3D(x, heightScale, z);
+        }
+        scene.annotations.push_back(std::move(annotation));
+    }
+}
+
+void Spectrum3DView::updateEveryAnnotationGeometry()
+{
+    for (int surface = 0; surface < surfaceCount(); ++surface)
+        updateAnnotationGeometry(surface);
+}
+
 void Spectrum3DView::updateOverlay()
 {
     const bool eyeOnLeft = camera.eye().x() < 0.5f;
@@ -275,6 +329,10 @@ void Spectrum3DView::updateOverlay()
     std::vector<QMatrix4x4> models;
     for (int index = 0; index < shown && index < static_cast<int>(placements.size()); ++index) {
         scenes[static_cast<size_t>(index)].parts = axesPartsFor(currentLayout, index, shown, eyeOnLeft);
+        scenes[static_cast<size_t>(index)].annotationStyle = annotationStyle;
+        scenes[static_cast<size_t>(index)].labelHeight = annotationLabelHeight(currentLayout, shown, heightScale);
+        scenes[static_cast<size_t>(index)].labelCeiling =
+            annotationLabelCeiling(currentLayout, shown, index, heightScale);
         shownScenes.push_back(scenes[static_cast<size_t>(index)]);
         models.push_back(placements[static_cast<size_t>(index)].model);
     }

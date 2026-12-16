@@ -11,6 +11,7 @@
 #include <QDockWidget>
 #include <QFutureWatcher>
 #include <QList>
+#include <QSet>
 #include <QTimer>
 #include <atomic>
 #include <complex>
@@ -19,6 +20,7 @@
 
 #include "samplesource.h"
 #include "spectrum3daxes.h"
+#include "spectrumannotations.h"
 #include "spectrumgrid.h"
 #include "spectrumlayout.h"
 #include "spectrumwaterfall.h"
@@ -66,6 +68,12 @@ public slots:
     void showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
     // The spectrogram's channel checkboxes: Side by side and Stacked show the channels ticked there.
     void setChannelVisible(int channel, bool visible);
+    // As the 2D spectrogram's: the annotations checkbox, the timeline's filter (indices per channel),
+    // and a change to the annotations themselves.
+    void setAnnotationsEnabled(bool enabled);
+    void setAnnotationCommentsEnabled(bool enabled);
+    void setAnnotationVisibilityFilter(bool enabled, const std::vector<QSet<int>> &visibleIndices);
+    void refreshAnnotations();
 
 signals:
     // The panel's own playback controls; the playback itself runs elsewhere.
@@ -94,6 +102,10 @@ private:
 
     QComboBox *layoutComboBox;
     QComboBox *channelComboBox;
+    QComboBox *annotationsComboBox;
+    QComboBox *annotationColorsComboBox;
+    // Over every channel's whole annotation list, so a transmitter keeps its colour as the window moves.
+    QHash<QString, QColor> transmitterPalette;
     QAction *playAction;
     QSlider *speedSlider;
     QLabel *speedLabel;
@@ -148,6 +160,12 @@ private:
     bool frequencyOverrideEnabled = false;
     double frequencyOverrideHz = 0.0;
     std::vector<ShownSurface> surfaces;
+    bool annotationCommentsEnabled = true;
+    bool annotationsEnabled = true;
+    bool annotationFilterEnabled = false;
+    std::vector<QSet<int>> visibleAnnotationIndices;
+    // Each surface's annotation boxes, as the view draws them.
+    std::vector<std::vector<AnnotationBox>> surfaceBoxes;
     // Each channel's last paused build of builtFirst..builtLast at builtFftSize, and its rows done.
     std::vector<SpectrumGrid> builtGrids;
     std::vector<int> builtRowsDone;
@@ -194,6 +212,10 @@ private:
     void setReadout(bool valid, int surface, int row, int column);
     void updateColormap();
     void updateAxes();
+    void updateAnnotations();
+    void updateTransmitterPalette();
+    // The annotation box under a cell, or -1.
+    int boxAt(int surface, int row, int column) const;
     void showHover(bool valid, int surface, int row, int column);
     QString cellReadout(int surface, int row, int column) const;
 };

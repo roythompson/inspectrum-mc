@@ -60,8 +60,10 @@ int main(int argc, char *argv[])
     // Process the actual command line
     parser.process(a);
 
-    if (parser.isSet(namespaceOption))
+    if (parser.isSet(namespaceOption)) {
         SigMFExtension::prefix() = parser.value(namespaceOption);
+        SigMFExtension::settled() = true;
+    }
  
     // Check for file format override   
     if(parser.isSet(formatOption)){

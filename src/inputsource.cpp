@@ -795,6 +795,10 @@ QJsonObject InputSource::readMetaData(const QString &filename)
                     sigmf_annotation[SigMFExtension::key("packet_datetime")].toString());
                 if (manual)
                     parsedAnnotation.manualId = nextManualId++;
+                parsedAnnotation.color =
+                    sigmf_annotation[SigMFExtension::key("color")].toString();
+                parsedAnnotation.transmitterId =
+                    sigmf_annotation[SigMFExtension::key("tx_id")].toString();
                 if (collectionPositioned)
                     collectionAnnotations.push_back(std::move(parsedAnnotation));
                 else

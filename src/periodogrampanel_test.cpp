@@ -164,6 +164,29 @@ void test_pausing_reports_the_playhead_as_stopped()
             "pausing did not report the playhead as stopped where it paused");
 }
 
+void test_a_click_on_the_spectrogram_pauses_playback_there()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
+                      1000.0);
+    panel.playAction()->trigger();
+    panel.advanceBy(0.5);
+    quint64 reported = 0;
+    bool reportedPlaying = true;
+    QObject::connect(&panel, &PeriodogramPanel::playheadMoved,
+                     [&](quint64 sample, bool playing) {
+                         reported = sample;
+                         reportedPlaying = playing;
+                     });
+
+    panel.pauseAt(2000);
+    panel.advanceBy(0.5);
+
+    require(!reportedPlaying && reported == 2000, "a click did not stop playback at the clicked sample");
+    require(!panel.playAction()->isChecked(),
+            "the Play button still showed playback running");
+}
+
 void test_speed_slows_playback()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
@@ -596,6 +619,7 @@ int main(int argc, char **argv)
     QApplication application(argc, argv);
     try {
         test_each_channel_shows_its_own_spectrum();
+        test_a_click_on_the_spectrogram_pauses_playback_there();
         test_hidden_channels_have_no_trace();
         test_real_time_playback_moves_one_second_of_samples_per_second();
         test_pausing_reports_the_playhead_as_stopped();

@@ -612,6 +612,13 @@ void PeriodogramPanel::seek(quint64 sample)
     emit playheadMoved(clock.position(), clock.isPlaying());
 }
 
+void PeriodogramPanel::pauseAt(quint64 sample)
+{
+    if (clock.isPlaying())
+        setPlaying(false);
+    seek(sample);
+}
+
 void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString, bool valid)
 {
     hoverValid = valid;
