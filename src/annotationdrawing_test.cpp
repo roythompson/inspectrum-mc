@@ -410,6 +410,33 @@ void test_clicking_inside_still_selects_the_annotation()
             "a click inside the box did not select it, or it moved the box");
 }
 
+void test_clicking_inside_an_annotation_while_playing_pauses_there()
+{
+    Fixture fixture;
+    const int top = fixture.spectrogramTop();
+    fixture.showAnnotation(fixture.annotationOverBox(top, 0));
+    const quint64 under = fixture.hoverAt(QPoint(300, top + 100)).sample;
+    fixture.view.setPlayhead(fixture.hoverAt(QPoint(100, top + 100)).sample, true);
+    int activated = 0;
+    QObject::connect(&fixture.view, &PlotView::annotationActivated,
+                     [&activated](quint64, int, double, int) { ++activated; });
+    std::vector<quint64> requested;
+    QObject::connect(&fixture.view, &PlotView::playheadRequested,
+                     [&requested](quint64 sample) { requested.push_back(sample); });
+
+    fixture.drag(QPoint(300, top + 100), QPoint(301, top + 100), Qt::NoModifier);
+    const std::vector<quint64> whilePlaying = requested;
+    // Paused, a click away from the box must not finish an edit the first click began.
+    fixture.view.setPlayhead(under, false);
+    fixture.drag(QPoint(600, top + 300), QPoint(600, top + 300), Qt::NoModifier);
+
+    require(whilePlaying.size() == 1, "a click on an annotation while playing did not ask to pause");
+    require(whilePlaying[0] >= under - 2 && whilePlaying[0] <= under + 2,
+            "the pause was not at the sample under the pointer");
+    require(activated == 0 && fixture.changed.empty(),
+            "a click while playing selected or moved the annotation, then or at the next click");
+}
+
 void test_recorder_annotation_is_not_resizable_or_movable()
 {
     Fixture fixture;
@@ -572,6 +599,7 @@ int main(int argc, char **argv)
         test_hovering_inside_shows_a_move_cursor();
         test_dragging_inside_moves_the_whole_annotation();
         test_clicking_inside_still_selects_the_annotation();
+        test_clicking_inside_an_annotation_while_playing_pauses_there();
         test_recorder_annotation_is_not_resizable_or_movable();
         test_dragging_inside_onto_another_channel_moves_the_annotation_there();
         test_dragging_an_edge_onto_another_channel_resizes_within_its_own();

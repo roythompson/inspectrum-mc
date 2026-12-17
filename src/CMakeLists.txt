@@ -44,6 +44,7 @@ list(APPEND inspectrum_sources
     metadatapanel.cpp
     inputsource.cpp
     periodogram.cpp
+    periodogramdensity.cpp
     periodogrampanel.cpp
     axisformat.cpp
     phasedemod.cpp
@@ -334,12 +335,22 @@ else()
 endif()
 add_test(NAME periodogram_test COMMAND periodogram_test)
 
-add_executable(periodogrampanel_test periodogrampanel_test.cpp periodogrampanel.cpp axisformat.cpp
-    periodogram.cpp fft.cpp samplesource.cpp abstractsamplesource.cpp)
+add_executable(periodogramdensity_test periodogramdensity_test.cpp periodogramdensity.cpp
+    spectrogramcolormap.cpp)
 if (Qt6_FOUND)
-    target_link_libraries(periodogrampanel_test Qt6::Core Qt6::Widgets ${FFTW_LIBRARIES})
+    target_link_libraries(periodogramdensity_test Qt6::Gui)
 else()
-    target_link_libraries(periodogrampanel_test Qt5::Core Qt5::Widgets ${FFTW_LIBRARIES})
+    target_link_libraries(periodogramdensity_test Qt5::Gui)
+endif()
+add_test(NAME periodogramdensity_test COMMAND periodogramdensity_test)
+
+add_executable(periodogrampanel_test periodogrampanel_test.cpp periodogrampanel.cpp axisformat.cpp
+    periodogram.cpp periodogramdensity.cpp spectrogramcolormap.cpp spectrumline.cpp fft.cpp
+    samplesource.cpp abstractsamplesource.cpp)
+if (Qt6_FOUND)
+    target_link_libraries(periodogrampanel_test Qt6::Core Qt6::Widgets Threads::Threads ${FFTW_LIBRARIES})
+else()
+    target_link_libraries(periodogrampanel_test Qt5::Core Qt5::Widgets Threads::Threads ${FFTW_LIBRARIES})
 endif()
 add_test(NAME periodogrampanel_test COMMAND periodogrampanel_test)
 set_tests_properties(periodogrampanel_test PROPERTIES

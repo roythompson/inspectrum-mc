@@ -299,7 +299,9 @@ drawn on the spectrogram. A panel tabbed behind another isn't on screen.
 | Speed slider | Seconds of recording played per second, shown beside the slider. **1×** is real time; drag left down to 0.001× or right up to 4×. The scale is logarithmic, so each step changes the speed by the same proportion. |
 | **Loop** | Continues from the start when playback reaches the end. Without it, playback stops on the last sample. |
 | **Average** | The number of consecutive FFTs around the playhead whose power is averaged. |
-| **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. **Reset** restarts it from the current spectrum. |
+| **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. Choosing Density turns it on and choosing Lines turns it off; either can be changed after. With Lines it holds until **Reset**, which restarts it from the current spectrum; with Density it falls back toward the live spectrum at the **Persistence** rate. |
+| **Density** / **Lines** menu | **Density** (the default) draws a fading density under the traces; **Lines** draws the traces alone. |
+| **Persistence** | The slider beside that menu, with its value in seconds: with Density, the seconds the density, and Max hold's height above the live spectrum, take to fall to half, from 0 to 2 s (0.5 s at first). At 0 only the current redraw's FFTs are shown and Max hold follows the live spectrum; at the right end, **Hold**, neither falls. |
 
 The time of the playhead is shown at the right of the panel.
 
@@ -313,7 +315,8 @@ window; it then stays docked when you close and reopen it.
   and a box near the pointer lists the frequency and each channel's power in dB.
   Both snap to the nearest FFT bin and update during playback.
 - **Click** the spectrogram to move the playhead there; during playback the
-  click also stops it. Dragging still pans.
+  click also stops it, even on an annotation or cursor. While paused, dragging
+  still pans and annotations can be edited.
 - **Hovering** the spectrogram while paused shows the spectrum under the pointer.
   Moving the pointer off the spectrogram returns to the playhead.
 - During playback the spectrogram scrolls to keep the playhead in view.
@@ -331,11 +334,35 @@ window; it then stays docked when you close and reopen it.
 - A real-valued recording shows only positive frequencies, as the spectrogram
   does.
 
+**The density.** With the menu on **Density**, the plot is also a grid of how
+often each power was seen at each frequency, in the manner of fosphor. Every FFT
+adds one hit per frequency bin, at the height of its power, and hits fade by half
+every **Persistence** seconds of real time, so the picture fades at the same pace
+whatever the playback speed. A cell hit once is drawn a quarter of the way up the
+colours (dark blue on a single channel), and brighter the more often it was hit,
+on a log scale, so a rare burst is easy to see. Signals that keep coming back glow,
+a lone burst flashes and fades, and the noise floor forms a band. The colours
+are the spectrogram's; with several channels each channel's density is drawn in
+its channel colour, and where two channels overlap their light adds. Powers
+above **Power max** or below **Power min** are counted at the top or bottom edge.
+The density uses single FFTs: **Average** applies to the trace only.
+
+While playing, each redraw counts every FFT the playhead passed since the last
+redraw. When more passed than can be counted in time (more than 8,192 per
+channel, as at 4× on a fast recording), an even spread of them is counted and
+**1 in N FFTs** shows next to the playhead time. While paused, the density is
+built from the 256 FFTs around the playhead, or around the pointer while it
+hovers the spectrogram. Changing the FFT size, power range, sample rate,
+frequency mode or channels starts it afresh.
+
 **Real time and what you see.** The plot is redrawn about 30 times a second. At
 1× each redraw shows the FFT, or the **Average** of FFTs, at the playhead at
 that moment, so at high sample rates most of the signal between two redraws is
-never plotted. A short burst can fall between redraws; slow playback down,
-raise **Average**, or use **Max hold** to catch it.
+never in the trace. A short burst can fall between redraws; the density counts
+it, and slowing playback down or raising **Average** brings it into the trace.
+**Max hold** keeps only what the trace showed, so it misses such a burst too.
+With Density, Max hold jumps up with each burst the trace shows and then falls
+back toward the live spectrum, so recent peaks stand out and old ones sink away.
 
 ## The 3D Spectrum panel
 

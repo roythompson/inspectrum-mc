@@ -1245,6 +1245,15 @@ bool PlotView::viewportEvent(QEvent *event) {
 
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
 
+        if (event->type() == QEvent::MouseButtonPress && playheadFollowing
+            && mouseEvent->button() == Qt::LeftButton
+            && mouseEvent->modifiers() == Qt::NoModifier
+            && mainSampleSource && mainSampleSource->count() > 0
+            && isOverPrimarySpectrogram(mouseEvent->pos().y())) {
+            playheadClickPending = false;
+            emit playheadRequested(sampleAtViewportX(mouseEvent->pos().x()));
+            return true;
+        }
         // A click that barely moves sets the playhead; a longer drag still pans.
         if (playheadClickPending
             && (mouseEvent->pos() - playheadClickStart).manhattanLength() > 4)
@@ -1252,13 +1261,8 @@ bool PlotView::viewportEvent(QEvent *event) {
         if (event->type() == QEvent::MouseButtonRelease && playheadClickPending
             && mouseEvent->button() == Qt::LeftButton) {
             playheadClickPending = false;
-            if (mainSampleSource && mainSampleSource->count() > 0) {
-                const size_t sample = viewRange.minimum
-                    + static_cast<size_t>(std::max(0, mouseEvent->pos().x())) * samplesPerColumn()
-                    + samplesPerColumn() / 2;
-                emit playheadRequested(static_cast<quint64>(
-                    std::min(sample, mainSampleSource->count() - 1)));
-            }
+            if (mainSampleSource && mainSampleSource->count() > 0)
+                emit playheadRequested(sampleAtViewportX(mouseEvent->pos().x()));
         }
 
         if (event->type() == QEvent::MouseButtonPress
@@ -1699,9 +1703,17 @@ void PlotView::paintPlayhead(QPainter &painter)
     painter.restore();
 }
 
+quint64 PlotView::sampleAtViewportX(int x)
+{
+    const size_t sample = viewRange.minimum + static_cast<size_t>(std::max(0, x)) * samplesPerColumn()
+        + samplesPerColumn() / 2;
+    return static_cast<quint64>(std::min(sample, mainSampleSource->count() - 1));
+}
+
 void PlotView::setPlayhead(quint64 sample, bool following)
 {
     playheadSample = static_cast<size_t>(sample);
+    playheadFollowing = following;
     if (following && mainSampleSource) {
         const int column = sampleToColumn(playheadSample);
         const int left = horizontalScrollBar()->value();

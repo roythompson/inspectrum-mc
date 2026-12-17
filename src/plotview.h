@@ -96,7 +96,8 @@ signals:
                                   double lowerHz, double upperHz);
 
 public slots:
-    // While following, the view scrolls to keep the playhead on screen.
+    // While following (playing), the view scrolls to keep the playhead on screen, and a plain
+    // press on the spectrogram pauses there before annotations or cursors can take it.
     void setPlayhead(quint64 sample, bool following);
     void setPlayheadVisible(bool visible);
     void cursorsMoved();
@@ -192,6 +193,7 @@ private:
     size_t playheadSample = 0;
     bool playheadClickPending = false;
     QPoint playheadClickStart;
+    bool playheadFollowing = false;
     bool annotationBoxActive = false;
     int annotationBoxChannel = -1;
     // The whole plot, part of which may be scrolled out of the viewport.
@@ -262,6 +264,8 @@ private:
     QRect annotationResizeRect() const;
     void paintAnnotationResize(QPainter &painter);
     bool isOverPrimarySpectrogram(int viewportY) const;
+    // The sample under viewport column x, within a non-empty main source.
+    quint64 sampleAtViewportX(int x);
     int channelHeaderAt(const QPoint &pos) const;
     int channelDropTargetAt(int viewportY, int *indicatorY) const;
     bool handleChannelDrag(QEvent::Type type, QMouseEvent *event);
