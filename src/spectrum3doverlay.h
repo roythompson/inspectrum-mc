@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "spectrum3daxes.h"
+#include <QVector>
 #include "spectrumannotations.h"
 #include "spectrumlayout.h"
 
@@ -38,7 +39,8 @@ struct SpectrumAxesScene
     bool hasMarker = false;
     QVector3D marker;
     SpectrumAxesParts parts;
-    std::vector<SceneAnnotation> annotations;
+    // Camera, marker and sibling-surface updates share the same immutable outlines.
+    QVector<SceneAnnotation> annotations;
     AnnotationStyle annotationStyle = AnnotationStyle::Off;
     float labelHeight = 0.4f;
     // Labels keep below this height in the surface's own space; 0 for none.

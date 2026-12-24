@@ -304,13 +304,14 @@ void Spectrum3DView::updateAnnotationGeometry(int surface)
 {
     const Surface &source = surfaces[static_cast<size_t>(surface)];
     SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
-    scene.annotations.clear();
+    scene.annotations = QVector<SceneAnnotation>();
     // heightAt needs two rows and two columns to interpolate between.
     const bool hasHeights = source.rows >= 2 && source.columns >= 2
         && source.dB.size() == static_cast<size_t>(source.rows) * source.columns;
     if (annotationStyle == AnnotationStyle::Off || !hasHeights)
         return;
     const SpectrumHeightField field = heightField(surface);
+    scene.annotations.reserve(static_cast<int>(source.boxes.size()));
     for (const AnnotationBox &box : source.boxes) {
         SceneAnnotation annotation;
         annotation.box = box;

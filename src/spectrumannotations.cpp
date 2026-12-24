@@ -89,12 +89,16 @@ std::vector<QVector3D> drapedOutline(const AnnotationBox &box, const SpectrumHei
     // A box's sides usually lie on its signal's own spectral edges, where the surface is spiky.
     constexpr int half = 8;
     const int count = static_cast<int>(points.size());
+    // Slide the same circular smoothing window over the four edges.
+    // Accumulate in double to avoid drift over long outlines.
+    double sum = 0;
+    for (int offset = -half; offset <= half; ++offset)
+        sum += points[(offset + count) % count].y();
     std::vector<QVector3D> outline(points);
     for (int index = 0; index < count; ++index) {
-        float sum = 0.0f;
-        for (int offset = -half; offset <= half; ++offset)
-            sum += points[(index + offset + count) % count].y();
-        outline[index].setY(sum / (2 * half + 1) + annotationLift);
+        outline[index].setY(static_cast<float>(sum / (2 * half + 1)) + annotationLift);
+        sum -= points[(index + count - half) % count].y();
+        sum += points[(index + half + 1) % count].y();
     }
     return outline;
 }

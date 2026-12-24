@@ -265,6 +265,43 @@ static void runAsyncSpectrogramWorker(
 }
 
 
+// The playhead and crosshair advance independently of the annotations.
+// Keep a single transparent layer and its matching hit targets per plot.
+struct SpectrogramPlot::AnnotationLayer
+{
+    QImage pixels;
+    QRect rect;
+    QRect bounds;
+    QFont font;
+    size_t first, last, stride;
+    double rate, low, high;
+    bool fixed, selected, filtered;
+    size_t selectedSample;
+    double selectedOffset;
+    QString channel;
+    int row;
+    QSet<int> indices;
+    std::vector<Annotation> entries;
+
+    bool matches(const std::vector<Annotation> &list) const
+    {
+        // Sources allow in-place edits, including edits that only affect a tooltip.
+        return entries.size() == list.size()
+            && std::equal(entries.begin(), entries.end(), list.begin(),
+                          [](const Annotation &a, const Annotation &b) {
+                return a.sampleRange.minimum == b.sampleRange.minimum
+                    && a.sampleRange.maximum == b.sampleRange.maximum
+                    && a.frequencyRange.minimum == b.frequencyRange.minimum
+                    && a.frequencyRange.maximum == b.frequencyRange.maximum
+                    && a.centerFrequency == b.centerFrequency && a.manualId == b.manualId
+                    && a.label == b.label && a.comment == b.comment && a.event == b.event
+                    && a.utcTime == b.utcTime && a.packetSample == b.packetSample
+                    && a.packetUtcTime == b.packetUtcTime && a.color == b.color
+                    && a.transmitterId == b.transmitterId;
+            });
+    }
+};
+
 SpectrogramPlot::SpectrogramPlot(std::shared_ptr<SampleSource<std::complex<float>>> src) : Plot(src), inputSource(src), fftSize(512), tuner(fftSize, this)
 {
     asyncState = std::make_shared<AsyncSpectrogramState>();
@@ -583,6 +620,54 @@ void SpectrogramPlot::paintFrequencyScale(
 
 void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
 {
+    const auto &entries = inputSource->annotationList;
+    const auto *device = painter.device();
+    const qreal ratio = device->devicePixelRatioF();
+    const QRect bounds = rect.adjusted(-2, -2, 2, 2).intersected(painter.viewport());
+    const double rate = sampleRate > 0 ? sampleRate : inputSource->rate();
+    if (entries.empty() || bounds.isEmpty() || !(rate > 0)) {
+        visibleAnnotationLocations.clear();
+        annotationLayer.reset();
+        return;
+    }
+    const auto *layer = annotationLayer.get();
+    if (!layer || layer->rect != rect || layer->bounds != bounds
+        || layer->pixels.devicePixelRatio() != ratio || layer->font != painter.font()
+        || layer->first != sampleRange.minimum || layer->last != sampleRange.maximum
+        || layer->stride != getStride() || layer->rate != rate
+        || layer->fixed != fixedFrequencyViewEnabled || layer->low != fixedFrequencyMinimumHz
+        || layer->high != fixedFrequencyMaximumHz || layer->channel != channelLabel
+        || layer->row != channelLabelRow || layer->filtered != annotationVisibilityFilterEnabled
+        || layer->indices != visibleAnnotationIndices || layer->selected != selectedAnnotationEnabled
+        || layer->selectedSample != selectedAnnotationSample
+        || layer->selectedOffset != selectedAnnotationFrequencyOffsetHz || !layer->matches(entries)) {
+        annotationLayer.reset();
+        QImage image(qCeil(bounds.width() * ratio), qCeil(bounds.height() * ratio),
+                     QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull()) {
+            drawAnnotations(painter, rect, sampleRange);
+            return;
+        }
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::transparent);
+        QPainter overlay(&image);
+        overlay.setFont(painter.font());
+        overlay.setRenderHints(painter.renderHints());
+        overlay.translate(-bounds.topLeft());
+        drawAnnotations(overlay, rect, sampleRange);
+        overlay.end();
+        annotationLayer.reset(new AnnotationLayer{
+            std::move(image), rect, bounds, painter.font(), sampleRange.minimum, sampleRange.maximum,
+            getStride(), rate, fixedFrequencyMinimumHz, fixedFrequencyMaximumHz,
+            fixedFrequencyViewEnabled, selectedAnnotationEnabled, annotationVisibilityFilterEnabled,
+            selectedAnnotationSample, selectedAnnotationFrequencyOffsetHz, channelLabel,
+            channelLabelRow, visibleAnnotationIndices, entries});
+    }
+    painter.drawImage(bounds.topLeft(), annotationLayer->pixels);
+}
+
+void SpectrogramPlot::drawAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
+{
     const double annotationRate = sampleRate > 0 ? sampleRate : inputSource->rate();
     if (!(annotationRate > 0))
         return;
@@ -593,6 +678,10 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
     QFontMetrics fm(painter.font());
 
     visibleAnnotationLocations.clear();
+    if (annotationFont != painter.font() || annotationWidths.size() > 16384) {
+        annotationWidths.clear();
+        annotationFont = painter.font();
+    }
     std::vector<QRect> occupiedLabelRects;
     if (!channelLabel.isEmpty())
         occupiedLabelRects.push_back(channelLabelRect(rect, fm));
@@ -601,8 +690,10 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
                                            const QString &text,
                                            bool selected) {
         const int labelHeight = fm.height() + 4;
-        const int labelWidth = std::min(
-            fm.horizontalAdvance(text) + 8, std::max(1, rect.width() - 8));
+        auto &advance = annotationWidths[text].first;
+        if (!advance)
+            advance = fm.horizontalAdvance(text) + 8;
+        const int labelWidth = std::min(advance, std::max(1, rect.width() - 8));
         int labelX = markerX + 2;
         if (labelX + labelWidth > rect.right() + 1)
             labelX = markerX - labelWidth - 2;
@@ -660,7 +751,16 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
             return;
         const bool stateInterval = a.event == "data_invalid"
             || a.event == "calibration";
-        size_t labelLength = fm.boundingRect(a.label).width() * getStride();
+        if (a.sampleRange.minimum > sampleRange.maximum)
+            return;
+        // Only labels starting left of the viewport can extend an otherwise invisible box.
+        size_t labelLength = 0;
+        if (a.sampleRange.maximum < sampleRange.minimum) {
+            auto &width = annotationWidths[a.label].second;
+            if (!width)
+                width = fm.boundingRect(a.label).width();
+            labelLength = width * getStride();
+        }
 
         // Check if:
         //  (1) End of annotation (might be maximum, or end of label text) is still visible in time
@@ -1324,7 +1424,11 @@ void SpectrogramPlot::setFrequencyOverride(double frequencyHz, bool enabled)
 
 void SpectrogramPlot::enableAnnotations(bool enabled)
 {
-   sigmfAnnotationsEnabled = enabled;
+    sigmfAnnotationsEnabled = enabled;
+    if (!enabled) {
+        annotationLayer.reset();
+        annotationWidths.clear();
+    }
 }
 
 void SpectrogramPlot::setAnnotationVisibilityFilter(

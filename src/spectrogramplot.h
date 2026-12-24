@@ -23,6 +23,7 @@
 #include <QCache>
 #include <QColor>
 #include <QFontMetrics>
+#include <QHash>
 #include <QImage>
 #include <QRect>
 #include <QSet>
@@ -194,6 +195,12 @@ private:
     void paintFrequencyScale(QPainter &painter, QRect &rect,
                              range_t<size_t> sampleRange);
     double centerFrequencyAt(size_t sample) const;
+    // Cache the two different font measurements independently across page turns.
+    QHash<QString, QPair<int, int>> annotationWidths;
+    QFont annotationFont;
+    struct AnnotationLayer;
+    std::unique_ptr<AnnotationLayer> annotationLayer;
+    void drawAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
     void paintAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
 };
 
