@@ -184,6 +184,8 @@ else()
     target_link_libraries(dockpanels_test Qt5::Widgets)
 endif()
 add_test(NAME dockpanels_test COMMAND dockpanels_test)
+set_tests_properties(dockpanels_test PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(sigmfnamespace_test sigmfnamespace_test.cpp sigmfnamespace.cpp)
 if (Qt6_FOUND)
