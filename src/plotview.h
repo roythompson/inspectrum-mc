@@ -58,12 +58,16 @@ public:
 
 signals:
     void timeSelectionChanged(float time);
+    // Each channel's spectrogram tint; invalid where it uses the default colours.
+    void channelColorTintsChanged(const QList<QColor> &tints);
     void zoomIn();
     void zoomOut();
     // powerDb is NaN when the power under the pointer is not known.
     void hoverPositionChanged(quint64 sample, double timeSeconds,
                               double frequencyHz, QString utcTime, bool valid,
                               double powerDb);
+    // The spectrogram channel under the pointer, with the frequency as an offset from its centre.
+    void channelHoverChanged(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
     void visibleTimeRangeChanged(quint64 sampleStart, quint64 sampleEnd);
     void timeZoomExponentRequested(int exponent);
     void minimumTimeZoomExponentChanged(int exponent, int fitDecimation);
@@ -92,7 +96,8 @@ signals:
                                   double lowerHz, double upperHz);
 
 public slots:
-    // While following, the view scrolls to keep the playhead on screen.
+    // While following (playing), the view scrolls to keep the playhead on screen, and a plain
+    // press on the spectrogram pauses there before annotations or cursors can take it.
     void setPlayhead(quint64 sample, bool following);
     void setPlayheadVisible(bool visible);
     void cursorsMoved();
@@ -110,6 +115,8 @@ public slots:
     void setPowerMin(int power);
     void setPowerMax(int power);
     void setCollectionChannelVisible(int channel, bool visible);
+    // A crosshair on one channel, at a sample and a frequency offset from its centre.
+    void setCrosshair(int channel, quint64 sample, double frequencyOffsetHz, bool visible);
     void setCollectionChannelOrder(const QList<int> &order);
     void setCollectionChannelsOverlaid(bool overlay);
     void setCollectionOverlayColorized(bool colorized);
@@ -154,6 +161,9 @@ private:
     int powerMin = -100;
     int powerMax = 0;
     bool cursorsEnabled = false;
+    int crosshairChannel = -1;
+    quint64 crosshairSample = 0;
+    double crosshairOffsetHz = 0.0;
     double sampleRate = 0.0;
     bool timeScaleEnabled = true;
     bool absoluteFrequencyScaleEnabled = false;
@@ -183,6 +193,7 @@ private:
     size_t playheadSample = 0;
     bool playheadClickPending = false;
     QPoint playheadClickStart;
+    bool playheadFollowing = false;
     bool annotationBoxActive = false;
     int annotationBoxChannel = -1;
     // The whole plot, part of which may be scrolled out of the viewport.
@@ -218,6 +229,7 @@ private:
     void paintTimeScale(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
     void updateAnnotationTooltip(QMouseEvent *event);
     void updateHoverPosition(QMouseEvent *event);
+    void clearHoverPosition();
     bool isPrimaryPlot(const Plot *plot) const;
     std::vector<PositionedPlot> positionedPlots() const;
     Plot *plotAt(int viewportY) const;
@@ -227,6 +239,7 @@ private:
     // Overlay the channels by showing the strongest one at each pixel. With
     // tintByChannel the pixel takes that channel's tint; otherwise it keeps the
     // channel's own spectrogram colour.
+    void paintCrosshair(QPainter &painter, const std::vector<PositionedPlot> &positioned);
     void paintDominantOverlay(QPainter &painter,
                               const std::vector<PositionedPlot> &positioned,
                               bool tintByChannel);
@@ -251,6 +264,8 @@ private:
     QRect annotationResizeRect() const;
     void paintAnnotationResize(QPainter &painter);
     bool isOverPrimarySpectrogram(int viewportY) const;
+    // The sample under viewport column x, within a non-empty main source.
+    quint64 sampleAtViewportX(int x);
     int channelHeaderAt(const QPoint &pos) const;
     int channelDropTargetAt(int viewportY, int *indicatorY) const;
     bool handleChannelDrag(QEvent::Type type, QMouseEvent *event);

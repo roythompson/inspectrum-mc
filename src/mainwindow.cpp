@@ -32,7 +32,13 @@
 #include <sstream>
 
 #include "annotationdialog.h"
+#include "dockpanels.h"
 #include "mainwindow.h"
+#include "sigmfextension.h"
+#include "sigmfnamespace.h"
+#ifdef INSPECTRUM_3D_SPECTRUM
+#include "spectrum3dpanel.h"
+#endif
 #include "timelinemagnitude.h"
 #include "util.h"
 
@@ -124,9 +130,9 @@ MainWindow::MainWindow()
     periodogramPanel->setFloating(true);
     periodogramPanel->hide();
     periodogramPanel->toggleViewAction()->setEnabled(false);
-    // Space plays even while the panel is closed, and opens it.
+    // Space plays even while the panel is closed, and opens it; Play in another panel does not.
     addAction(periodogramPanel->playAction());
-    connect(periodogramPanel->playAction(), &QAction::toggled, this, [this](bool playing) {
+    connect(periodogramPanel->playAction(), &QAction::triggered, this, [this](bool playing) {
         if (playing && periodogramPanel->toggleViewAction()->isEnabled())
             periodogramPanel->show();
     });
@@ -163,6 +169,24 @@ MainWindow::MainWindow()
     periodogramViewAction->setText(tr("Periodogram"));
     periodogramViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
     viewMenu->addAction(periodogramViewAction);
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel = new Spectrum3DPanel(tr("3D Spectrum"), this);
+    addDockWidget(Qt::RightDockWidgetArea, spectrum3DPanel);
+    spectrum3DPanel->setFloating(true);
+    spectrum3DPanel->resize(760, 520);
+    spectrum3DPanel->hide();
+    spectrum3DPanel->toggleViewAction()->setEnabled(false);
+    QAction *spectrum3DViewAction = spectrum3DPanel->toggleViewAction();
+    spectrum3DViewAction->setObjectName(QStringLiteral("spectrum3DViewAction"));
+    spectrum3DViewAction->setText(tr("3D Spectrum"));
+    spectrum3DViewAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    viewMenu->addAction(spectrum3DViewAction);
+    sideBySideAction = viewMenu->addAction(tr("Periodogram and 3D Side by Side"));
+    sideBySideAction->setObjectName(QStringLiteral("sideBySideAction"));
+    sideBySideAction->setEnabled(false);
+    connect(sideBySideAction, &QAction::triggered, this,
+            [this] { dockSideBySide(this, periodogramPanel, spectrum3DPanel); });
+#endif
 
     // Connect dock inputs
     connect(dock, &SpectrogramControls::openFiles, this, &MainWindow::openFiles);
@@ -281,11 +305,67 @@ MainWindow::MainWindow()
     connect(plots, &PlotView::hoverPositionChanged,
             periodogramPanel, &PeriodogramPanel::setHoverPosition);
     connect(plots, &PlotView::playheadRequested,
-            periodogramPanel, &PeriodogramPanel::seek);
+            periodogramPanel, &PeriodogramPanel::pauseAt);
     connect(periodogramPanel, &PeriodogramPanel::playheadMoved,
             plots, &PlotView::setPlayhead);
-    connect(periodogramPanel, &QDockWidget::visibilityChanged,
-            plots, &PlotView::setPlayheadVisible);
+    QList<QDockWidget *> playheadPanels{periodogramPanel};
+#ifdef INSPECTRUM_3D_SPECTRUM
+    playheadPanels.push_back(spectrum3DPanel);
+#endif
+    followAnyDockVisible(playheadPanels, plots, [this](bool visible) { plots->setPlayheadVisible(visible); });
+
+#ifdef INSPECTRUM_3D_SPECTRUM
+    // The 3D spectrum shows the spectrogram's visible window with its settings.
+    connect(plots, &PlotView::visibleTimeRangeChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setVisibleRange);
+    connect(dock,
+            static_cast<void (SpectrogramControls::*)(int, int, int)>(
+                &SpectrogramControls::fftOrZoomChanged),
+            spectrum3DPanel, [this](int fftSize, int, int) {
+                spectrum3DPanel->setFFTSize(fftSize);
+            });
+    connect(dock->powerMaxSlider, &QSlider::valueChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setPowerMax);
+    connect(dock->powerMinSlider, &QSlider::valueChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setPowerMin);
+    connect(plots, &PlotView::channelColorTintsChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setChannelTints);
+    connect(dock, &SpectrogramControls::collectionChannelVisibilityChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setChannelVisible);
+    connect(dock, &SpectrogramControls::absoluteFrequencyScaleChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setAbsoluteFrequency);
+    connect(dock, &SpectrogramControls::frequencyOverrideChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setFrequencyOverride);
+    connect(spectrum3DPanel, &Spectrum3DPanel::hoverPointChanged,
+            plots, &PlotView::setCrosshair);
+    connect(plots, &PlotView::channelHoverChanged,
+            spectrum3DPanel, &Spectrum3DPanel::showSpectrogramHover);
+    connect(periodogramPanel, &PeriodogramPanel::playheadMoved,
+            spectrum3DPanel, &Spectrum3DPanel::setPlayhead);
+    // The 3D panel's playback controls drive the one playback the Periodogram runs.
+    connect(spectrum3DPanel, &Spectrum3DPanel::playRequested,
+            periodogramPanel->playAction(), &QAction::setChecked);
+    connect(spectrum3DPanel, &Spectrum3DPanel::speedChosen,
+            periodogramPanel, &PeriodogramPanel::setSpeed);
+    connect(periodogramPanel, &PeriodogramPanel::speedChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setSpeed);
+    connect(spectrum3DPanel, &Spectrum3DPanel::loopingChosen,
+            periodogramPanel, &PeriodogramPanel::setLooping);
+    connect(periodogramPanel, &PeriodogramPanel::loopingChanged,
+            spectrum3DPanel, &Spectrum3DPanel::setLooping);
+    connect(spectrum3DPanel, &Spectrum3DPanel::timeCentreRequested,
+            plots, &PlotView::centerOnTime);
+    connect(spectrum3DPanel, &Spectrum3DPanel::playheadRequested,
+            periodogramPanel, &PeriodogramPanel::seek);
+    connect(dock->annosCheckBox, &QCheckBox::stateChanged, spectrum3DPanel,
+            [this](int state) { spectrum3DPanel->setAnnotationsEnabled(state != Qt::Unchecked); });
+    connect(dock->commentsCheckBox, &QCheckBox::stateChanged, spectrum3DPanel,
+            [this](int state) { spectrum3DPanel->setAnnotationCommentsEnabled(state != Qt::Unchecked); });
+    connect(annotationTimeline, &AnnotationTimeline::annotationFilterChanged, this, [this]() {
+        spectrum3DPanel->setAnnotationVisibilityFilter(annotationTimeline->hasActiveFilters(),
+                                                       annotationTimeline->visibleAnnotationIndices());
+    });
+#endif
 
     // Set defaults after making connections so everything is in sync
     dock->setDefaults();
@@ -338,7 +418,7 @@ void MainWindow::applyInitialDockSizes()
                 Qt::Horizontal);
     const int availableHeight = std::max(210, height() - 80);
     resizeDocks({annotationTimeline},
-                {std::min(preferredAnnotationDockHeight, availableHeight)},
+                {std::min(preferredAnnotationDockHeight - annotationTimeline->hiddenFilterHeight(), availableHeight)},
                 Qt::Vertical);
 }
 
@@ -493,6 +573,12 @@ std::vector<AnnotationTimelineEntry> MainWindow::annotationTimelineEntries(
                 frequency - annotation.centerFrequency,
                 static_cast<int>(annotationIndex),
                 annotation.utcTime,
+                annotation.transmitterId,
+                annotation.protocol,
+                annotation.rfChannel,
+                annotation.receiverId,
+                annotation.advertiser,
+                annotation.accessAddress,
             });
         }
     }
@@ -528,7 +614,7 @@ void MainWindow::updateAnnotationTimeline(
     QTimer::singleShot(0, this, [this]() {
         const int availableHeight = std::max(210, height() - 80);
         resizeDocks({annotationTimeline},
-                    {std::min(preferredAnnotationDockHeight, availableHeight)},
+                    {std::min(preferredAnnotationDockHeight - annotationTimeline->hiddenFilterHeight(), availableHeight)},
                     Qt::Vertical);
     });
 
@@ -599,6 +685,19 @@ void MainWindow::updatePeriodogramPanel(const std::vector<PlotChannel> &channels
         periodogramPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
     }
     periodogramPanel->toggleViewAction()->setEnabled(!channels.empty());
+
+#ifdef INSPECTRUM_3D_SPECTRUM
+    std::vector<Spectrum3DChannel> spectrum3DChannels;
+    for (const auto &channel : channels)
+        spectrum3DChannels.push_back({channel.source, channel.label});
+    spectrum3DPanel->setChannels(spectrum3DChannels);
+    for (std::size_t index = 0; index < channels.size(); ++index) {
+        const int channel = static_cast<int>(index);
+        spectrum3DPanel->setChannelVisible(channel, plots->isCollectionChannelVisible(channel));
+    }
+    spectrum3DPanel->toggleViewAction()->setEnabled(!channels.empty());
+    sideBySideAction->setEnabled(!channels.empty());
+#endif
 }
 
 std::shared_ptr<InputSource> MainWindow::inputForChannel(int channel) const
@@ -770,6 +869,9 @@ void MainWindow::refreshAnnotations()
     }
     annotationTimeline->replaceAnnotations(annotationTimelineEntries(currentChannels));
     plots->repaint();
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel->refreshAnnotations();
+#endif
     updateSaveAnnotationsAction();
 }
 
@@ -823,10 +925,39 @@ void MainWindow::updateSaveAnnotationsAction()
         saveAnnotationsAction->setEnabled(hasUnsavedAnnotations());
 }
 
+void MainWindow::offerSuggestedNamespace(const QStringList &fileNames)
+{
+    if (SigMFExtension::settled())
+        return;
+    std::vector<QJsonObject> metadata;
+    for (const QString &fileName : fileNames) {
+        const auto found = SigMFExtension::metadataOf(fileName);
+        metadata.insert(metadata.end(), found.begin(), found.end());
+    }
+    const QString current = SigMFExtension::prefix();
+    const QString suggested = SigMFExtension::suggestedNamespace(metadata, current);
+    if (suggested.isEmpty() || declinedNamespaces.contains(suggested))
+        return;
+    const QString files = fileNames.size() == 1 ? QFileInfo(fileNames.front()).fileName() : tr("These files");
+    const auto answer = QMessageBox::question(
+        this, tr("SigMF namespace"),
+        tr("%1 uses the \"%2\" namespace for its extension fields (such as colours, events and times), "
+           "but inspectrum-mc reads \"%3\". Read them as \"%2\" for the rest of this session?")
+            .arg(files, suggested, current),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    if (answer == QMessageBox::Yes) {
+        SigMFExtension::prefix() = suggested;
+        SigMFExtension::settled() = true;
+    } else {
+        declinedNamespaces.insert(suggested);
+    }
+}
+
 void MainWindow::openFile(QString fileName)
 {
     if (!confirmUnsavedAnnotations())
         return;
+    offerSuggestedNamespace({fileName});
 
     // Try to parse osmocom_fft filenames and extract the sample rate and center frequency.
     // Example file name: "name-f2.411200e+09-s5.000000e+06-t20160807180210.cfile"
@@ -921,6 +1052,7 @@ void MainWindow::openFiles(QStringList fileNames)
     }
     if (!confirmUnsavedAnnotations())
         return;
+    offerSuggestedNamespace(normalizedFiles);
 
     try {
         for (const QString &fileName : normalizedFiles) {
@@ -1032,6 +1164,7 @@ void MainWindow::addFiles(QStringList fileNames)
         openFiles(normalizedFiles);
         return;
     }
+    offerSuggestedNamespace(normalizedFiles);
 
     try {
         std::vector<std::shared_ptr<InputSource>> candidateInputs;
@@ -1193,6 +1326,9 @@ void MainWindow::setSampleRate(QString rate)
 
     annotationTimeline->setSampleRate(sampleRate);
     periodogramPanel->setSampleRate(sampleRate);
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel->sampleRateChanged();
+#endif
 
     // Save the sample rate in settings as we're likely to be opening the same file across multiple runs
     QSettings settings;

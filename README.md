@@ -25,6 +25,7 @@ like inspectrum.
  * Real-time playback with a live periodogram at a playhead, per channel, with averaging and max hold; while paused, the periodogram and its time follow the pointer over the spectrogram
  * Hover readouts of time, UTC, frequency and the power in dB of the spectrogram pixel under the pointer
  * Draw your own annotations (Shift+drag a box, add a label and notes); resize, move, or drag them to another channel, and save them into the `.sigmf-meta` with Ctrl+S
+ * A 3D Spectrum panel that draws the visible window as a GPU-rendered surface (Metal on macOS, OpenGL on Linux) you can orbit and zoom, with frequency, time and dB axes and a hover readout
 
 The [inspectrum-mc user guide](docs/inspectrum-mc-guide.md) explains how to use
 the features this fork adds.
@@ -40,6 +41,8 @@ above. These instructions cover Linux and macOS.
 
  * CMake 3.5 or newer and a C++14 compiler
  * Qt 6 or Qt 5 (Core, Concurrent and Widgets)
+ * The optional 3D Spectrum panel requires Qt 6.7 or newer, Qt Shader Tools
+   (including the `qsb` shader compiler), and matching Qt GUI private headers.
  * FFTW 3.x, single precision (`fftw3f`)
  * [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) v1.3.0 or newer
  * pkg-config
@@ -52,13 +55,19 @@ Ubuntu or Debian:
 
 For Qt 5, use `qtbase5-dev` instead of `qt6-base-dev`.
 
+For **3D Spectrum** on Debian 13 or Ubuntu 25.04 or later, install these
+additional packages before running CMake. The Shader Tools package pulls in
+the shader compiler automatically.
+
+    sudo apt install qt6-shadertools-dev qt6-base-private-dev
+
 macOS with Homebrew:
 
     brew install cmake pkgconf fftw liquid-dsp qt
 
 macOS with MacPorts:
 
-    sudo port install cmake pkgconfig fftw-3-single liquid-dsp qt6-qtbase
+    sudo port install cmake pkgconfig fftw-3-single liquid-dsp qt6-qtbase qt6-qtshadertools
 
 ### Build
 
@@ -70,6 +79,13 @@ macOS with MacPorts:
 
 With Homebrew, add `-DCMAKE_PREFIX_PATH="$(brew --prefix qt)"` to the first
 `cmake` command so CMake finds Homebrew's Qt.
+
+To verify 3D support, look for `3D spectrum panel: enabled` in the CMake
+configuration output. If you installed the 3D dependencies after an earlier
+build, reconfigure and do a clean rebuild to regenerate the Qt files.
+
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_3D_SPECTRUM=ON
+    cmake --build build --clean-first --parallel
 
 ### Run
 
@@ -148,5 +164,6 @@ features this fork adds:
  * [Annotations](docs/inspectrum-mc-guide.md#annotations-in-the-spectrogram), [adding your own](docs/inspectrum-mc-guide.md#adding-your-own-annotations), and the [Annotations panel](docs/inspectrum-mc-guide.md#the-annotations-panel)
  * [The Metadata panel](docs/inspectrum-mc-guide.md#the-metadata-panel)
  * [The Periodogram panel](docs/inspectrum-mc-guide.md#the-periodogram-panel)
+ * [The 3D Spectrum panel](docs/inspectrum-mc-guide.md#the-3d-spectrum-panel)
  * [Mouse and keyboard reference](docs/inspectrum-mc-guide.md#mouse-and-keyboard-reference)
  * [Extension metadata](docs/inspectrum-mc-guide.md#extension-metadata) (`mc:` keys and `--sigmf-namespace`)

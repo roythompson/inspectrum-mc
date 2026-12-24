@@ -8,6 +8,18 @@
 
 #include <QAbstractItemView>
 #include <QColor>
+#include <QCheckBox>
+#include <QCollator>
+#include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
+#include <QMap>
+#include <QSignalBlocker>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QGridLayout>
+#include <QSettings>
+#include <QToolButton>
 #include <QContextMenuEvent>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -925,6 +937,288 @@ private:
     int pressedEntry = -1;
 };
 
+// Packet filters feed the same index sets as the timeline's context menu.
+class PacketFilterBar : public QWidget
+{
+    using Entry = AnnotationTimelineEntry;
+    struct Field {
+        QString Entry::*member;
+        QComboBox *box;
+        QString match;
+        bool exact = false;
+    };
+    std::vector<Field> fields;
+    QGridLayout *grid;
+    bool available = false;
+    bool expanded = true;
+    QWidget *addresses;
+    bool declared = false;
+    bool wrapped = true;
+    QScrollArea *protocolArea;
+    QHBoxLayout *protocolRow;
+    QMap<QString, QCheckBox *> protocols;
+    std::function<void()> filtersChanged;
+    QSet<QString> excluded;
+    QTimer debounce;
+
+    void updateProtocols(const std::vector<Entry> &entries)
+    {
+        QSet<QString> present;
+        for (const auto &entry : entries)
+            present.insert(entry.protocol);
+        // The empty key denotes annotations without a declared protocol.
+        excluded.intersect(present);
+        for (auto it = protocols.begin(); it != protocols.end();) {
+            if (!present.contains(it.key())) {
+                delete it.value();
+                it = protocols.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto names = present.values();
+        std::sort(names.begin(), names.end());
+        for (const auto &name : names) {
+            if (protocols.contains(name))
+                continue;
+            const QString label = name.isEmpty() ? tr("Other") : name;
+            auto check = new QCheckBox(QString(label).replace('&', "&&"), protocolArea->widget());
+            check->setChecked(true);
+            protocols.insert(name, check);
+            protocolRow->addWidget(check);
+            connect(check, &QCheckBox::toggled, this, [this, name](bool on) {
+                if (on)
+                    excluded.remove(name);
+                else
+                    excluded.insert(name);
+                filtersChanged();
+            });
+        }
+        declared = present.size() > 1 || (!present.empty() && !present.contains(QString()));
+        updateControls();
+    }
+
+    void updateControls()
+    {
+        protocolArea->setVisible(declared);
+        auto channel = fields.front().box;
+        const bool hasChannel = channel->count() > 1;
+        channel->setVisible(hasChannel);
+        const bool hasIds = std::any_of(fields.begin() + 1, fields.end(),
+            [](const Field &field) { return field.box->count() > 1; });
+        addresses->setVisible(hasIds);
+        available = declared || hasChannel || hasIds;
+        setVisible(expanded && available);
+        arrange();
+    }
+
+    void arrange()
+    {
+        // Keep the RF and protocol controls beside navigation. Let the four
+        // searches use the full next row when they would crowd out the labels.
+        const int protocolWidth = std::min(480, protocolRow->minimumSize().width());
+        const int inputs = std::count_if(fields.begin() + 1, fields.end(),
+            [](const Field &field) { return field.box->count() > 1; });
+        const int needed = 20 + (declared ? protocolWidth : 0)
+            + (fields.front().box->isHidden() ? 0 : 140) + inputs * 92;
+        const bool wrap = width() < needed;
+        if (wrap != wrapped) {
+            grid->removeWidget(addresses);
+            if (wrap)
+                grid->addWidget(addresses, 1, 0, 1, 3);
+            else
+                grid->addWidget(addresses, 0, 2);
+            wrapped = wrap;
+            updateGeometry();
+        }
+        const bool inlineIds = !wrapped && !addresses->isHidden();
+        grid->setColumnStretch(0, 1);
+        grid->setColumnStretch(2, inlineIds ? 1 : 0);
+        protocolArea->setMaximumWidth(inlineIds ? protocolWidth : QWIDGETSIZE_MAX);
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        arrange();
+    }
+
+public:
+    PacketFilterBar(QWidget *parent, std::function<void()> changed)
+        : QWidget(parent), filtersChanged(changed)
+    {
+        grid = new QGridLayout(this);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(3);
+        addresses = new QWidget(this);
+        addresses->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto ids = new QHBoxLayout(addresses);
+        ids->setContentsMargins(0, 0, 0, 0);
+        ids->setSpacing(3);
+        grid->addWidget(addresses, 1, 0, 1, 3);
+        // An arbitrary number of protocols must not force the dock wider.
+        protocolArea = new QScrollArea(this);
+        protocolArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        protocolArea->setFrameShape(QFrame::NoFrame);
+        protocolArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        protocolArea->setWidgetResizable(true);
+        auto strip = new QWidget;
+        protocolRow = new QHBoxLayout(strip);
+        protocolRow->setSpacing(4);
+        protocolRow->setContentsMargins(0, 0, 0, 0);
+        protocolRow->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        protocolRow->setSizeConstraint(QLayout::SetMinimumSize);
+        protocolArea->setWidget(strip);
+        const int height = QCheckBox("X").sizeHint().height();
+        protocolArea->setFixedHeight(height);
+        auto bar = protocolArea->horizontalScrollBar();
+        connect(bar, &QScrollBar::rangeChanged, this, [this, height, bar](int lo, int hi) {
+            protocolArea->setFixedHeight(height + (hi > lo ? bar->sizeHint().height() : 0));
+        });
+        grid->addWidget(protocolArea, 0, 0);
+        debounce.setSingleShot(true);
+        debounce.setInterval(180);
+        connect(&debounce, &QTimer::timeout, this, changed);
+        auto add = [&](QString title, QString id, QString Entry::*member, bool search) {
+            auto box = new QComboBox(this);
+            box->setObjectName(id);
+            box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            box->setMinimumContentsLength(search ? 10 : 12);
+            box->setMinimumWidth(search ? 60 : 100);
+            box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            box->setToolTip(tr("Counts are distinct packet start times across all streams, before filtering."));
+            if (search) {
+                box->setEditable(true);
+                box->setInsertPolicy(QComboBox::NoInsert);
+                box->setCompleter(nullptr);
+                box->lineEdit()->setClearButtonEnabled(true);
+                box->lineEdit()->setPlaceholderText(title);
+                ids->addWidget(box);
+            } else {
+                box->setMaximumWidth(125);
+                grid->addWidget(box, 0, 1);
+            }
+            box->addItem(title, QString());
+            fields.push_back({member, box, {}, false});
+            const size_t index = fields.size() - 1;
+            connect(box, QOverload<int>::of(&QComboBox::activated), this,
+                    [this, index, changed](int row) {
+                auto &field = fields[index];
+                field.match = field.box->itemData(row).toString();
+                field.exact = true;
+                if (row == 0 && field.box->isEditable())
+                    field.box->clearEditText();
+                debounce.stop();
+                changed();
+            });
+            if (search) {
+                connect(box->lineEdit(), &QLineEdit::textEdited, this,
+                        [this, index](const QString &text) {
+                    auto &field = fields[index];
+                    field.match = text.trimmed();
+                    field.exact = false;
+                    debounce.start();
+                });
+                // Offer substring matches, including suffixes of long addresses.
+                auto completer = new QCompleter(box->model(), box);
+                completer->setCaseSensitivity(Qt::CaseInsensitive);
+                completer->setFilterMode(Qt::MatchContains);
+                box->setCompleter(completer);
+            }
+        };
+        add(tr("RF channel"), "packetChannel", &Entry::rfChannel, false);
+        add(tr("TX ID"), "packetTx", &Entry::transmitterId, true);
+        add(tr("RX ID"), "packetRx", &Entry::receiverId, true);
+        add(tr("Advertiser"), "packetAdvertiser", &Entry::advertiser, true);
+        add(tr("Link AA"), "packetAA", &Entry::accessAddress, true);
+        hide();
+    }
+
+    bool hasControls() const { return available; }
+
+    void setExpanded(bool show)
+    {
+        expanded = show;
+        setVisible(expanded && available);
+    }
+
+    void populate(const std::vector<Entry> &entries, bool keepFilters = false)
+    {
+        if (keepFilters) {
+            // Manual edits can add or remove the last unclassified annotation.
+            updateProtocols(entries);
+            return;
+        }
+        reset();
+        for (auto &field : fields) {
+            QMap<QString, QSet<quint64>> times;
+            for (const auto &entry : entries) {
+                const auto &value = entry.*field.member;
+                if (!value.isEmpty())
+                    times[value].insert(entry.sampleStart);
+            }
+            auto box = field.box;
+            const QString title = box->itemText(0);
+            box->clear();
+            box->addItem(title, QString());
+            auto keys = times.keys();
+            if (box->isEditable()) {
+                std::stable_sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
+                    return times.value(a).size() > times.value(b).size();
+                });
+            } else {
+                QCollator collator;
+                collator.setNumericMode(true);
+                std::sort(keys.begin(), keys.end(), collator);
+            }
+            for (const auto &key : keys)
+                box->addItem(QStringLiteral("%1 (%2)").arg(key).arg(times.value(key).size()), key);
+            if (box->isEditable())
+                box->clearEditText();
+            box->setVisible(!keys.empty());
+        }
+        updateProtocols(entries);
+    }
+
+    void reset()
+    {
+        debounce.stop();
+        excluded.clear();
+        for (auto check : protocols) {
+            QSignalBlocker blocker(check);
+            check->setChecked(true);
+        }
+        for (auto &field : fields) {
+            field.match.clear();
+            field.box->setCurrentIndex(0);
+            if (field.box->isEditable())
+                field.box->clearEditText();
+        }
+    }
+
+    int count() const
+    {
+        int n = excluded.size();
+        for (const auto &field : fields)
+            n += !field.match.isEmpty();
+        return n;
+    }
+
+    bool matches(const Entry &entry) const
+    {
+        if (!excluded.empty() && excluded.contains(entry.protocol))
+            return false;
+        for (const auto &field : fields) {
+            if (field.match.isEmpty())
+                continue;
+            const QString &value = entry.*field.member;
+            if (field.exact ? value != field.match : !value.contains(field.match, Qt::CaseInsensitive))
+                return false;
+        }
+        return true;
+    }
+};
+
 AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
     : QDockWidget(title, parent)
 {
@@ -965,29 +1259,61 @@ AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
                 }
             });
 
-    auto navigationLayout = new QHBoxLayout();
-    navigationLayout->setContentsMargins(0, 0, 0, 0);
-    clearFiltersButton = new QPushButton(tr("Clear filters"), contents);
-    clearFiltersButton->setObjectName(QStringLiteral("clearAnnotationFiltersButton"));
-    clearFiltersButton->setToolTip(tr(
-        "Remove annotation filters added from the timeline context menu."));
-    clearFiltersButton->setEnabled(false);
-    connect(clearFiltersButton, &QPushButton::clicked,
-            this, &AnnotationTimeline::clearAnnotationFilters);
-    navigationLayout->addWidget(clearFiltersButton);
-    navigationLayout->addStretch(1);
-    nextAnnotationButton = new QPushButton(tr("Next annotation"), contents);
-    nextAnnotationButton->setObjectName(QStringLiteral("nextAnnotationButton"));
-    nextAnnotationButton->setToolTip(tr(
-        "Jump to the first annotation after the center of the current view; "
-        "wrap to the beginning after the final annotation."));
-    connect(nextAnnotationButton, &QPushButton::clicked,
-            this, &AnnotationTimeline::activateNextAnnotation);
-    navigationLayout->addWidget(nextAnnotationButton);
-    layout->addLayout(navigationLayout);
-
+    packetFilters = new PacketFilterBar(contents, [this] { rebuildFilteredAnnotations(false); });
+    layout->addWidget(packetFilters);
     overview = new AnnotationTimelineOverview(contents);
     overview->setObjectName(QStringLiteral("annotationTimelineOverview"));
+
+    // Keep navigation in the ruler's unused corner. Collapsing the filters
+    // then removes the entire toolbar, even at single-row widths.
+    auto controls = new QWidget(overview);
+    controls->setGeometry(0, 0, TimelineLabelWidth - 3, TimelineRulerHeight);
+    controls->setStyleSheet(QStringLiteral(
+        "QToolButton, QPushButton { background: #30343b; color: white; border: 0; border-radius: 3px; }"
+        "QToolButton:hover, QPushButton:hover { background: #485564; }"
+        "QPushButton:disabled { color: #90959c; }"));
+    auto buttons = new QHBoxLayout(controls);
+    buttons->setContentsMargins(1, 1, 1, 1);
+    buttons->setSpacing(2);
+    filterToggle = new QToolButton(controls);
+    filterToggle->setObjectName("toggleAnnotationFilters");
+    filterToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    filterToggle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    filterToggle->setCheckable(true);
+    filterToggle->setChecked(QSettings().value("AnnotationFiltersExpanded", true).toBool());
+    packetFilters->setExpanded(filterToggle->isChecked());
+    buttons->addWidget(filterToggle, 1);
+    clearFiltersButton = new QPushButton(QStringLiteral("×"), controls);
+    clearFiltersButton->setObjectName(QStringLiteral("clearAnnotationFiltersButton"));
+    clearFiltersButton->setAccessibleName(tr("Clear filters"));
+    clearFiltersButton->setToolTip(tr("Clear filters"));
+    connect(clearFiltersButton, &QPushButton::clicked, this, &AnnotationTimeline::clearAnnotationFilters);
+    nextAnnotationButton = new QPushButton(QStringLiteral("▶"), controls);
+    nextAnnotationButton->setObjectName(QStringLiteral("nextAnnotationButton"));
+    nextAnnotationButton->setAccessibleName(tr("Next annotation"));
+    nextAnnotationButton->setToolTip(tr("Next annotation"));
+    connect(nextAnnotationButton, &QPushButton::clicked, this, &AnnotationTimeline::activateNextAnnotation);
+    for (auto button : {clearFiltersButton, nextAnnotationButton}) {
+        button->setFixedSize(24, TimelineRulerHeight - 2);
+        buttons->addWidget(button);
+    }
+    connect(filterToggle, &QToolButton::toggled, this, [this](bool expanded) {
+        QSettings().setValue("AnnotationFiltersExpanded", expanded);
+        const int previousHeight = height();
+        const int barHeight = packetFilters->height() + widget()->layout()->spacing();
+        packetFilters->setExpanded(expanded);
+        updateFilterToggle();
+        if (!isVisible() || !packetFilters->hasControls())
+            return;
+        widget()->layout()->activate();
+        const int delta = expanded ? packetFilters->sizeHint().height() + widget()->layout()->spacing()
+                                   : -barHeight;
+        if (!isFloating()) {
+            if (auto owner = qobject_cast<QMainWindow *>(window()))
+                owner->resizeDocks({this}, {std::max(1, previousHeight + delta)}, Qt::Vertical);
+        }
+    });
+
     overview->activated = [this](int index) { activateEntry(index); };
     overview->timeActivated = [this](quint64 sample) { emit timeActivated(sample); };
     overview->rangeActivated = [this](quint64 start, quint64 end, int anchor) {
@@ -1075,6 +1401,23 @@ AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
     setAnnotations({}, 0.0, 0);
 }
 
+int AnnotationTimeline::hiddenFilterHeight() const
+{
+    if (filterToggle->isChecked() || !packetFilters->hasControls())
+        return 0;
+    return packetFilters->sizeHint().height() + widget()->layout()->spacing();
+}
+
+void AnnotationTimeline::updateFilterToggle()
+{
+    filterToggle->setVisible(packetFilters->hasControls());
+    filterToggle->setArrowType(filterToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+    filterToggle->setToolTip(filterToggle->isChecked() ? tr("Hide filters without clearing them")
+                                                       : tr("Show filters"));
+    const int count = activeFilterCount();
+    filterToggle->setText(count ? tr("Filters (%1)").arg(count) : tr("Filters"));
+}
+
 bool AnnotationTimeline::event(QEvent *event)
 {
     if (isFloating()
@@ -1107,6 +1450,7 @@ quint64 AnnotationTimeline::setAnnotations(
             return left.channel < right.channel;
         });
     allEntries = std::move(newEntries);
+    packetFilters->populate(allEntries);
     hiddenEvents.clear();
     hiddenLabels.clear();
     hiddenChannels.clear();
@@ -1130,6 +1474,7 @@ void AnnotationTimeline::replaceAnnotations(std::vector<AnnotationTimelineEntry>
             return left.channel < right.channel;
         });
     allEntries = std::move(newEntries);
+    packetFilters->populate(allEntries, true);
     rebuildFilteredAnnotations(false);
 }
 
@@ -1367,7 +1712,8 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
     entries.clear();
     entries.reserve(allEntries.size());
     for (const auto &entry : allEntries) {
-        if ((!shownEvents.empty() && !shownEvents.contains(entry.event))
+        if (!packetFilters->matches(entry)
+            || (!shownEvents.empty() && !shownEvents.contains(entry.event))
             || (!shownLabels.empty() && !shownLabels.contains(entry.label))
             || (!shownChannels.empty() && !shownChannels.contains(entry.channelLabel))
             || (!shownFrequencies.empty()
@@ -1385,8 +1731,7 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
 
     const int filterCount = activeFilterCount();
     clearFiltersButton->setEnabled(filterCount > 0);
-    clearFiltersButton->setText(filterCount > 0
-        ? tr("Clear filters (%1)").arg(filterCount) : tr("Clear filters"));
+    updateFilterToggle();
     nextAnnotationButton->setEnabled(!entries.empty());
     rebuildTable();
     if (resetOverview) {
@@ -1413,7 +1758,7 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
 
 int AnnotationTimeline::activeFilterCount() const
 {
-    return hiddenEvents.size() + hiddenLabels.size()
+    return packetFilters->count() + hiddenEvents.size() + hiddenLabels.size()
         + hiddenChannels.size() + shownEvents.size() + shownLabels.size()
         + shownChannels.size() + hiddenFrequencies.size()
         + shownFrequencies.size();
@@ -1534,10 +1879,9 @@ void AnnotationTimeline::showOnlyAnnotationFrequency(double frequencyHz)
 
 void AnnotationTimeline::clearAnnotationFilters()
 {
-    if (hiddenEvents.empty() && hiddenLabels.empty() && hiddenChannels.empty()
-        && shownEvents.empty() && shownLabels.empty() && shownChannels.empty()
-        && hiddenFrequencies.empty() && shownFrequencies.empty())
+    if (!hasActiveFilters())
         return;
+    packetFilters->reset();
     hiddenEvents.clear();
     hiddenLabels.clear();
     hiddenChannels.clear();

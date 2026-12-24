@@ -5,56 +5,102 @@
  */
 
 #include "periodogrampanel.h"
+#include "axisformat.h"
 #include "collectionchannelcolor.h"
+#include "spectrumline.h"
 
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPushButton>
 #include <QScreen>
 #include <QSpinBox>
+#include <QThread>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <system_error>
+#include <thread>
 
 namespace {
 
-// 1, 2 or 5 times a power of ten, near span / targetCount.
-double niceStep(double span, int targetCount)
-{
-    const double raw = span / std::max(1, targetCount);
-    const double magnitude = std::pow(10.0, std::floor(std::log10(raw)));
-    for (double multiple : {1.0, 2.0, 5.0}) {
-        if (raw <= multiple * magnitude)
-            return multiple * magnitude;
-    }
-    return 10.0 * magnitude;
-}
+// The most FFTs one channel adds per redraw while playing; past it an even spread is taken.
+constexpr std::size_t densityBudget = 8192;
+constexpr int pausedDensityFFTs = 256;
+constexpr int densityDisplay = 1;
 
-QString frequencyText(double hz, double largestHz, double stepHz, bool signedOffset)
+// Adds the FFT starting at each of starts to density, split over threads. firstBin drops a real
+// signal's negative frequencies, as its trace does.
+void addDensityFFTs(SampleSource<std::complex<float>> &source,
+                    const std::vector<std::size_t> &starts, int fftSize, int firstBin,
+                    PeriodogramDensity &density)
 {
-    struct Unit { double scale; const char *name; };
-    const Unit units[] = {{1e9, "GHz"}, {1e6, "MHz"}, {1e3, "kHz"}, {1.0, "Hz"}};
-    Unit unit = units[3];
-    for (const Unit &candidate : units) {
-        if (std::abs(largestHz) >= candidate.scale) {
-            unit = candidate;
-            break;
+    if (starts.empty() || density.columns() == 0)
+        return;
+    const int threads = std::max(1, std::min(QThread::idealThreadCount() - 1,
+                                             static_cast<int>(starts.size() / 64)));
+    const std::size_t perThread = (starts.size() + threads - 1) / threads;
+    std::vector<PeriodogramDensity> parts(threads);
+    for (auto &part : parts)
+        part.reset(density.columns(), density.powerMinDb(), density.powerMaxDb());
+
+    const auto work = [&](int part) {
+        const std::size_t first = part * perThread;
+        const std::size_t last = std::min(starts.size(), first + perThread);
+        if (first >= last)
+            return;
+        // An exception cannot leave a std::thread; a failed read just leaves its FFTs out.
+        try {
+            FFT fft(fftSize, FFTW_ESTIMATE);
+            const std::vector<float> window = hannWindow(fftSize);
+            std::vector<std::complex<float>> scratch(fftSize);
+            std::vector<float> line(fftSize);
+            const std::size_t size = static_cast<std::size_t>(fftSize);
+            std::unique_ptr<std::complex<float>[]> block;
+            if (starts[last - 1] - starts[first] == (last - 1 - first) * size)
+                block = source.getSamples(starts[first], (last - first) * size);
+            for (std::size_t index = first; index < last; ++index) {
+                std::unique_ptr<std::complex<float>[]> own;
+                const std::complex<float> *samples = nullptr;
+                if (block) {
+                    samples = block.get() + (index - first) * size;
+                } else if ((own = source.getSamples(starts[index], size))) {
+                    samples = own.get();
+                } else {
+                    continue;
+                }
+                spectrumLineFromSamples(samples, scratch.data(), fft, window.data(), fftSize,
+                                        line.data());
+                parts[part].add(line.data() + firstBin);
+            }
+        } catch (...) {
         }
+    };
+
+    std::vector<std::thread> workers;
+    int started = 1;
+    try {
+        for (; started < threads; ++started)
+            workers.emplace_back(work, started);
+    } catch (const std::system_error &) {
+        // No more threads to be had; this one does the rest.
     }
-    const int decimals = std::max(0, static_cast<int>(
-        std::ceil(-std::log10(stepHz / unit.scale) - 1e-9)));
-    const QString number = QString::number(hz / unit.scale, 'f', decimals);
-    const QString sign = signedOffset && hz > 0.0 ? QStringLiteral("+") : QString();
-    return sign + number + QLatin1Char(' ') + QLatin1String(unit.name);
+    for (int part = started; part < threads; ++part)
+        work(part);
+    work(0);
+    for (auto &worker : workers)
+        worker.join();
+    for (const auto &part : parts)
+        density.merge(part);
 }
 
 }
@@ -156,8 +202,11 @@ class PeriodogramPlot : public QWidget
 {
 public:
     PeriodogramPlot(const std::vector<PeriodogramTrace> &traces,
-                    const std::vector<PeriodogramAxisSegment> &segments, QWidget *parent)
-        : QWidget(parent), traces(traces), segments(segments)
+                    const std::vector<PeriodogramAxisSegment> &segments,
+                    const std::vector<PeriodogramDensity> &densities,
+                    const std::vector<double> &densityReferences, QWidget *parent)
+        : QWidget(parent), traces(traces), segments(segments), densities(densities),
+          densityReferences(densityReferences)
     {
         setMinimumSize(200, 120);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -167,6 +216,8 @@ public:
     int powerMin = -100;
     int powerMax = 0;
     bool absoluteFrequency = false;
+    // Several channels draw their densities in their tints, a lone one in the spectrogram's colours.
+    bool densityTinted = false;
 
 protected:
     void mouseMoveEvent(QMouseEvent *event) override
@@ -266,6 +317,7 @@ protected:
         }
 
         painter.setClipRect(area.adjusted(0, 0, 1, 1));
+        drawDensities(painter, area, xFor);
         painter.setRenderHint(QPainter::Antialiasing, true);
         for (const auto &trace : traces) {
             if (!trace.maxHold.empty()) {
@@ -320,6 +372,8 @@ private:
     static constexpr double segmentGap = 16.0;
     const std::vector<PeriodogramTrace> &traces;
     const std::vector<PeriodogramAxisSegment> &segments;
+    const std::vector<PeriodogramDensity> &densities;
+    const std::vector<double> &densityReferences;
     QPoint hoverPosition;
     bool hovering = false;
 
@@ -367,6 +421,32 @@ private:
         }
     }
 
+    template<typename XFor>
+    void drawDensities(QPainter &painter, const QRect &area, XFor xFor) const
+    {
+        painter.save();
+        // Overlapping channels add, as light does.
+        painter.setCompositionMode(QPainter::CompositionMode_Plus);
+        for (const auto &trace : traces) {
+            if (trace.channel < 0 || trace.channel >= static_cast<int>(densities.size()))
+                continue;
+            const auto &density = densities[trace.channel];
+            if (density.empty() || trace.power.size() != static_cast<std::size_t>(density.columns()))
+                continue;
+            const double firstX = xFor(trace.firstBinHz);
+            const double lastX = xFor(trace.firstBinHz + trace.binHz * (trace.power.size() - 1));
+            if (!std::isfinite(firstX) || !std::isfinite(lastX))
+                continue;
+            const double column = trace.power.size() > 1
+                ? (lastX - firstX) / (trace.power.size() - 1) : 1.0;
+            painter.drawImage(QRectF(firstX - column / 2, area.top(), lastX - firstX + column,
+                                     area.height()),
+                              density.image(densityTinted ? trace.color : QColor(),
+                                            densityReferences[trace.channel]));
+        }
+        painter.restore();
+    }
+
     template<typename XFor, typename YFor>
     static QPainterPath tracePath(const PeriodogramTrace &trace, const std::vector<float> &power,
                                   XFor xFor, YFor yFor)
@@ -397,7 +477,8 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
     setObjectName(QStringLiteral("periodogramPanel"));
     auto contents = new QWidget(this);
     auto layout = new QVBoxLayout(contents);
-    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setContentsMargins(6, 4, 6, 6);
+    layout->setSpacing(4);
 
     play = new QAction(tr("Play"), this);
     play->setObjectName(QStringLiteral("playAction"));
@@ -409,19 +490,29 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
     playButton->setObjectName(QStringLiteral("playButton"));
     playButton->setDefaultAction(play);
 
-    speedComboBox = new QComboBox(contents);
-    speedComboBox->setObjectName(QStringLiteral("playbackSpeedComboBox"));
-    speedComboBox->setToolTip(tr("Seconds of recording played per second; 1× is real time"));
-    for (double speed : {4.0, 2.0, 1.0, 0.5, 0.1, 0.01, 0.001})
-        speedComboBox->addItem(QString::number(speed) + QStringLiteral("×"), speed);
-    speedComboBox->setCurrentIndex(speedComboBox->findText(QStringLiteral("1×")));
-    connect(speedComboBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-            this, [this](int index) { clock.setSpeed(speedComboBox->itemData(index).toDouble()); });
+    speedSlider = new QSlider(Qt::Horizontal, contents);
+    speedSlider->setObjectName(QStringLiteral("playbackSpeedSlider"));
+    speedSlider->setToolTip(tr("Seconds of recording played per second, 0.001× to 4×; 1× is real time"));
+    speedSlider->setRange(0, playbackSpeedSteps);
+    speedSlider->setSingleStep(10);
+    speedSlider->setPageStep(100);
+    speedSlider->setFixedWidth(140);
+    speedLabel = new QLabel(contents);
+    speedLabel->setObjectName(QStringLiteral("playbackSpeedLabel"));
+    setSpeed(1.0);
+    connect(speedSlider, &QSlider::valueChanged, this, [this](int position) {
+        clock.setSpeed(playbackSpeedAt(position));
+        speedLabel->setText(QString::number(clock.currentSpeed()) + QStringLiteral("×"));
+        emit speedChanged(clock.currentSpeed());
+    });
 
     loopCheckBox = new QCheckBox(tr("Loop"), contents);
     loopCheckBox->setObjectName(QStringLiteral("loopCheckBox"));
     connect(loopCheckBox, &QCheckBox::toggled, this,
-            [this](bool looping) { clock.setLooping(looping); });
+            [this](bool looping) {
+                clock.setLooping(looping);
+                emit loopingChanged(looping);
+            });
 
     timeLabel = new QLabel(contents);
     timeLabel->setObjectName(QStringLiteral("playheadTimeLabel"));
@@ -429,9 +520,15 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
 
     auto transport = new QHBoxLayout;
     transport->addWidget(playButton);
-    transport->addWidget(speedComboBox);
+    transport->addWidget(speedSlider);
+    transport->addWidget(speedLabel);
     transport->addWidget(loopCheckBox);
     transport->addStretch(1);
+    samplingLabel = new QLabel(contents);
+    samplingLabel->setObjectName(QStringLiteral("densitySamplingLabel"));
+    samplingLabel->setToolTip(tr("More FFTs passed this frame than can be counted; an even spread of them was counted"));
+    samplingLabel->hide();
+    transport->addWidget(samplingLabel);
     transport->addWidget(timeLabel);
     layout->addLayout(transport);
 
@@ -445,21 +542,55 @@ PeriodogramPanel::PeriodogramPanel(const QString &title, QWidget *parent)
 
     maxHoldCheckBox = new QCheckBox(tr("Max hold"), contents);
     maxHoldCheckBox->setObjectName(QStringLiteral("maxHoldCheckBox"));
+    // On with Density, the starting display; checked before connecting, as there is no plot yet.
+    maxHoldCheckBox->setChecked(true);
     connect(maxHoldCheckBox, &QCheckBox::toggled, this, [this](bool) { resetMaxHold(); });
-    auto resetButton = new QPushButton(tr("Reset"), contents);
+    auto resetButton = new QToolButton(contents);
+    resetButton->setText(tr("Reset"));
     resetButton->setObjectName(QStringLiteral("resetMaxHoldButton"));
-    connect(resetButton, &QPushButton::clicked, this, &PeriodogramPanel::resetMaxHold);
+    connect(resetButton, &QToolButton::clicked, this, &PeriodogramPanel::resetMaxHold);
 
-    auto options = new QHBoxLayout;
-    options->addWidget(new QLabel(tr("Average:"), contents));
-    options->addWidget(averageSpinBox);
-    options->addSpacing(12);
-    options->addWidget(maxHoldCheckBox);
-    options->addWidget(resetButton);
-    options->addStretch(1);
-    layout->addLayout(options);
 
-    plot = new PeriodogramPlot(currentTraces, currentSegments, contents);
+    displayComboBox = new QComboBox(contents);
+    displayComboBox->setObjectName(QStringLiteral("periodogramDisplayComboBox"));
+    displayComboBox->addItems({tr("Lines"), tr("Density")});
+    displayComboBox->setCurrentIndex(densityDisplay);
+    displayComboBox->setToolTip(tr("Density shows how often each power was seen at each frequency, fading with time"));
+    persistenceSlider = new QSlider(Qt::Horizontal, contents);
+    persistenceSlider->setObjectName(QStringLiteral("densityPersistenceSlider"));
+    persistenceSlider->setRange(0, 21);
+    persistenceSlider->setValue(5);
+    persistenceSlider->setFixedWidth(80);
+    persistenceSlider->setToolTip(tr("Persistence: seconds for the density, and max hold's height above the spectrum, to fall to half; Hold keeps both"));
+    persistenceLabel = new QLabel(tr("0.5 s"), contents);
+    persistenceLabel->setObjectName(QStringLiteral("densityPersistenceLabel"));
+    persistenceLabel->setToolTip(persistenceSlider->toolTip());
+    connect(persistenceSlider, &QSlider::valueChanged, this, [this](int tenths) {
+        persistenceLabel->setText(tenths == persistenceSlider->maximum()
+                                      ? tr("Hold") : tr("%1 s").arg(tenths / 10.0, 0, 'f', 1));
+    });
+    connect(displayComboBox, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this]() {
+                persistenceSlider->setEnabled(densityShown());
+                maxHoldCheckBox->setChecked(densityShown());
+                samplingLabel->hide();
+                updateDensities();
+            });
+    auto settings = new QHBoxLayout;
+    settings->addWidget(displayComboBox);
+    settings->addWidget(persistenceSlider);
+    settings->addWidget(persistenceLabel);
+    settings->addSpacing(10);
+    settings->addWidget(new QLabel(tr("Average:"), contents));
+    settings->addWidget(averageSpinBox);
+    settings->addSpacing(10);
+    settings->addWidget(maxHoldCheckBox);
+    settings->addWidget(resetButton);
+    settings->addStretch(1);
+    layout->addLayout(settings);
+
+    plot = new PeriodogramPlot(currentTraces, currentSegments, densities, densityReferences,
+                               contents);
     plot->setObjectName(QStringLiteral("periodogramPlot"));
     layout->addWidget(plot, 1);
     setWidget(contents);
@@ -494,12 +625,18 @@ void PeriodogramPanel::showEvent(QShowEvent *event)
         && parentWidget()->window()->isVisible()) {
         placedAsWindow = true;
         const QRect mainWindow = parentWidget()->window()->frameGeometry();
-        QRect placement(0, 0, std::min(900, mainWindow.width() * 4 / 5),
+        const int width = std::max(std::min(900, mainWindow.width() * 4 / 5),
+                                   std::min(minimumSizeHint().width(), mainWindow.width()));
+        QRect placement(0, 0, width,
                         std::min(520, mainWindow.height() * 4 / 5));
         placement.moveCenter(mainWindow.center());
         setGeometry(placement);
     }
     QDockWidget::showEvent(event);
+    // Hidden frames were skipped. Start from the current position on reopening.
+    clearDensities();
+    samplingLabel->hide();
+    updateDensities();
 }
 
 void PeriodogramPanel::toggleFloatingMaximized()
@@ -532,6 +669,10 @@ void PeriodogramPanel::setChannels(const std::vector<PeriodogramChannel> &newCha
     clock.seek(0);
     hoverValid = false;
     currentTraces.clear();
+    densities.assign(channels.size(), PeriodogramDensity());
+    densityReferences.assign(channels.size(), 0.0);
+    densityFirstBinHz.assign(channels.size(), 0.0);
+    plot->densityTinted = channels.size() > 1;
     setSampleRate(rate);
     emit playheadMoved(clock.position(), false);
 }
@@ -540,6 +681,7 @@ void PeriodogramPanel::setSampleRate(double rate)
 {
     sampleRate = rate;
     clock.setSampleRate(rate);
+    clearDensities();
     updateTraces(false);
     updateTimeLabel();
 }
@@ -557,19 +699,20 @@ void PeriodogramPanel::setFFTSize(int size)
 void PeriodogramPanel::setPowerMin(int power)
 {
     plot->powerMin = power;
-    plot->update();
+    updateDensities();
 }
 
 void PeriodogramPanel::setPowerMax(int power)
 {
     plot->powerMax = power;
-    plot->update();
+    updateDensities();
 }
 
 void PeriodogramPanel::setAbsoluteFrequency(bool absolute)
 {
     absoluteFrequency = absolute;
     plot->absoluteFrequency = absolute;
+    clearDensities();
     updateTraces(false);
 }
 
@@ -577,6 +720,7 @@ void PeriodogramPanel::setFrequencyOverride(double frequencyHz, bool enabled)
 {
     frequencyOverrideHz = frequencyHz;
     frequencyOverrideEnabled = enabled;
+    clearDensities();
     updateTraces(false);
 }
 
@@ -633,6 +777,13 @@ void PeriodogramPanel::seek(quint64 sample)
     emit playheadMoved(clock.position(), clock.isPlaying());
 }
 
+void PeriodogramPanel::pauseAt(quint64 sample)
+{
+    if (clock.isPlaying())
+        setPlaying(false);
+    seek(sample);
+}
+
 void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString, bool valid)
 {
     hoverValid = valid;
@@ -643,10 +794,28 @@ void PeriodogramPanel::setHoverPosition(quint64 sample, double, double, QString,
     }
 }
 
+void PeriodogramPanel::setSpeed(double speed)
+{
+    speed = std::min(std::max(speed, slowestPlaybackSpeed), fastestPlaybackSpeed);
+    clock.setSpeed(speed);
+    QSignalBlocker blocker(speedSlider);
+    speedSlider->setValue(playbackSpeedPosition(speed));
+    speedLabel->setText(QString::number(speed) + QStringLiteral("×"));
+}
+
+void PeriodogramPanel::setLooping(bool looping)
+{
+    loopCheckBox->setChecked(looping);
+}
+
 void PeriodogramPanel::advanceBy(double wallSeconds)
 {
-    clock.advance(wallSeconds);
-    updateTraces(true);
+    const quint64 before = clock.position();
+    const auto wraps = clock.advance(wallSeconds);
+    updateTraces(true, wallSeconds);
+    // Stopping at the end rebuilds the density as paused, so there is nothing to add.
+    if (isVisible() && densityShown() && clock.isPlaying())
+        addPlayedFFTs(before, clock.position(), wraps, wallSeconds);
     updateTimeLabel();
     if (!clock.isPlaying())
         play->setChecked(false);
@@ -662,6 +831,7 @@ void PeriodogramPanel::setPlaying(bool playing)
         if (play->isChecked())
             play->setChecked(false);
         updateTraces(false);
+        emit playheadMoved(clock.position(), false);
         return;
     }
     frameClock.start();
@@ -683,8 +853,13 @@ quint64 PeriodogramPanel::displayedSample() const
     return !clock.isPlaying() && hoverValid ? hoverSample : clock.position();
 }
 
-void PeriodogramPanel::updateTraces(bool accumulateMaxHold)
+void PeriodogramPanel::updateTraces(bool accumulateMaxHold, double wallSeconds)
 {
+    double maxHoldKept = 1.0;
+    if (densityShown() && wallSeconds > 0.0) {
+        const double halfLife = persistenceHalfLife();
+        maxHoldKept = halfLife > 0.0 ? std::exp2(-wallSeconds / halfLife) : 0.0;
+    }
     if (!calculator || calculator->fftSize() != fftSize)
         calculator.reset(new PeriodogramCalculator(fftSize));
 
@@ -725,8 +900,19 @@ void PeriodogramPanel::updateTraces(bool accumulateMaxHold)
             } else {
                 trace.maxHold = previous->maxHold;
                 if (accumulateMaxHold) {
-                    for (std::size_t bin = 0; bin < trace.power.size(); ++bin)
-                        trace.maxHold[bin] = std::max(trace.maxHold[bin], trace.power[bin]);
+                    for (std::size_t bin = 0; bin < trace.power.size(); ++bin) {
+                        float &held = trace.maxHold[bin];
+                        const float power = trace.power[bin];
+                        // Silence and missing FFTs are -infinity. Never interpolate
+                        // infinities. A permanent hold keeps its peak across gaps.
+                        if (!std::isfinite(held) || maxHoldKept == 0.0 || power >= held)
+                            held = power;
+                        else if (maxHoldKept < 1.0) {
+                            const float target = std::isfinite(power) ? power : float(plot->powerMin);
+                            if (target < held)
+                                held = target + static_cast<float>((held - target) * maxHoldKept);
+                        }
+                    }
                 }
             }
         }
@@ -734,7 +920,7 @@ void PeriodogramPanel::updateTraces(bool accumulateMaxHold)
     }
     currentTraces = std::move(traces);
     updateSegments();
-    plot->update();
+    updateDensities();
 }
 
 void PeriodogramPanel::resetMaxHold()
@@ -754,4 +940,102 @@ void PeriodogramPanel::updateTimeLabel()
     timeLabel->setText(sampleRate > 0.0
         ? tr("t = %1 s").arg(sample / sampleRate, 0, 'f', 6)
         : tr("sample %1").arg(sample));
+}
+
+const PeriodogramDensity &PeriodogramPanel::density(int channel) const
+{
+    static const PeriodogramDensity none;
+    return channel >= 0 && channel < static_cast<int>(densities.size()) ? densities[channel] : none;
+}
+
+bool PeriodogramPanel::densityShown() const
+{
+    return displayComboBox->currentIndex() == densityDisplay;
+}
+
+void PeriodogramPanel::clearDensities()
+{
+    for (auto &density : densities)
+        density.clear();
+}
+
+// Gives each channel's density its trace's shape, empty when it has none, and rebuilds them
+// while paused.
+void PeriodogramPanel::updateDensities()
+{
+    if (!isVisible())
+        return;
+    const float lowDb = static_cast<float>(std::min(plot->powerMin, plot->powerMax - 1));
+    const float highDb = static_cast<float>(plot->powerMax);
+    for (std::size_t index = 0; index < densities.size(); ++index) {
+        const auto trace = std::find_if(
+            currentTraces.begin(), currentTraces.end(),
+            [index](const PeriodogramTrace &trace) { return trace.channel == static_cast<int>(index); });
+        const int columns = densityShown() && trace != currentTraces.end()
+            ? static_cast<int>(trace->power.size()) : 0;
+        auto &density = densities[index];
+        const double firstBinHz = trace != currentTraces.end() ? trace->firstBinHz : 0.0;
+        if (density.columns() != columns || density.powerMinDb() != lowDb
+            || density.powerMaxDb() != highDb || densityFirstBinHz[index] != firstBinHz)
+            density.reset(columns, lowDb, highDb);
+        densityFirstBinHz[index] = firstBinHz;
+    }
+    if (densityShown() && !clock.isPlaying())
+        rebuildDensities();
+    plot->update();
+}
+
+void PeriodogramPanel::rebuildDensities()
+{
+    samplingLabel->hide();
+    std::fill(densityReferences.begin(), densityReferences.end(), 0.0);
+    const std::size_t sample = static_cast<std::size_t>(displayedSample());
+    const std::size_t size = static_cast<std::size_t>(fftSize);
+    const std::size_t span = size * pausedDensityFFTs;
+    for (const auto &trace : currentTraces) {
+        auto &source = *channels[trace.channel].source;
+        auto &density = densities[trace.channel];
+        density.clear();
+        const std::size_t count = source.count();
+        std::size_t first = sample > span / 2 ? sample - span / 2 : 0;
+        first = count >= span ? std::min(first, count - span) : 0;
+        std::vector<std::size_t> starts;
+        for (std::size_t start = first; starts.size() < pausedDensityFFTs && start + size <= count;
+             start += size)
+            starts.push_back(start);
+        addDensityFFTs(source, starts, fftSize, source.realSignal() ? fftSize / 2 : 0, density);
+    }
+}
+
+double PeriodogramPanel::persistenceHalfLife() const
+{
+    return persistenceSlider->value() == persistenceSlider->maximum()
+        ? std::numeric_limits<double>::infinity() : persistenceSlider->value() / 10.0;
+}
+
+void PeriodogramPanel::addPlayedFFTs(quint64 fromSample, quint64 toSample, quint64 wraps, double wallSeconds)
+{
+    const double halfLife = persistenceHalfLife();
+    const std::size_t size = static_cast<std::size_t>(fftSize);
+    std::size_t sampling = 1;
+    for (const auto &trace : currentTraces) {
+        auto &source = *channels[trace.channel].source;
+        auto &density = densities[trace.channel];
+        density.fade(wallSeconds, halfLife);
+        // Steady playing adds this many FFTs a second; fading by halfLife, they sum to it × halfLife / ln 2.
+        const double rate = sampleRate > 0.0 ? sampleRate : source.rate();
+        const double fftsPerSecond = std::min(rate * clock.currentSpeed() / fftSize,
+                                              densityBudget * 1000.0 / frameTimer.interval());
+        densityReferences[trace.channel] =
+            std::isinf(halfLife) ? 0.0 : fftsPerSecond * halfLife / std::log(2.0);
+        const std::size_t count = source.count();
+        const auto frame = periodogramDensityStarts(fromSample, toSample, fftSize, densityBudget,
+                                                    count, wraps);
+        addDensityFFTs(source, frame.starts, fftSize, source.realSignal() ? fftSize / 2 : 0,
+                       density);
+        sampling = std::max(sampling, frame.sampling);
+    }
+    samplingLabel->setText(tr("1 in %1 FFTs").arg(sampling));
+    samplingLabel->setVisible(sampling > 1);
+    plot->update();
 }

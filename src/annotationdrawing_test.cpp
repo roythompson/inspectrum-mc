@@ -5,6 +5,8 @@
  */
 
 #include "annotationdialog.h"
+#include "spectrogramplot.h"
+#include <QPainter>
 #include "plotview.h"
 
 #include <cmath>
@@ -40,6 +42,39 @@ public:
     double rate() override { return 1000.0; }
     float relativeBandwidth() override { return 1.0f; }
 };
+
+void test_annotation_layer_tracks_edits_filters_and_playback_pages()
+{
+    auto source = std::make_shared<SilentSource>();
+    source->annotationList.emplace_back(range_t<size_t>{5120, 51200},
+        range_t<double>{-100.0, 100.0}, QStringLiteral("Burst"), QString());
+    SpectrogramPlot plot(source);
+    auto render = [&](size_t start) {
+        QImage image(640, 400, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(2);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        QRect rect(0, 0, 320, 200);
+        plot.paintFront(painter, rect, {start, start + 320 * 512});
+        painter.end();
+        return image;
+    };
+    const QImage first = render(0);
+    require(render(0) == first && plot.annotationAt({50, 100}) == 0,
+            "repeat draw lost the annotation or its target");
+    source->annotationList[0].label = QStringLiteral("Edited label");
+    require(render(0) != first, "a same-size list edit left a stale label");
+    plot.setSelectedAnnotation(5120, 0);
+    const QImage selected = render(0);
+    plot.clearSelectedAnnotation();
+    require(render(0) != selected, "selection remained painted");
+    plot.setAnnotationVisibilityFilter(true, {});
+    const QImage hidden = render(0);
+    require(plot.annotationAt({50, 100}) == -1, "filtered annotation stayed clickable");
+    plot.setAnnotationVisibilityFilter(false, {});
+    require(render(0) != hidden && render(1000000) == hidden,
+            "page turn left an annotation on screen");
+}
 
 // A unit-amplitude tone at +250 Hz. With burstsOnly it sounds only in samples
 // 2560 to 3584 of every 4096, so at 1:4 time decimation of a 1024-point FFT
@@ -410,6 +445,33 @@ void test_clicking_inside_still_selects_the_annotation()
             "a click inside the box did not select it, or it moved the box");
 }
 
+void test_clicking_inside_an_annotation_while_playing_pauses_there()
+{
+    Fixture fixture;
+    const int top = fixture.spectrogramTop();
+    fixture.showAnnotation(fixture.annotationOverBox(top, 0));
+    const quint64 under = fixture.hoverAt(QPoint(300, top + 100)).sample;
+    fixture.view.setPlayhead(fixture.hoverAt(QPoint(100, top + 100)).sample, true);
+    int activated = 0;
+    QObject::connect(&fixture.view, &PlotView::annotationActivated,
+                     [&activated](quint64, int, double, int) { ++activated; });
+    std::vector<quint64> requested;
+    QObject::connect(&fixture.view, &PlotView::playheadRequested,
+                     [&requested](quint64 sample) { requested.push_back(sample); });
+
+    fixture.drag(QPoint(300, top + 100), QPoint(301, top + 100), Qt::NoModifier);
+    const std::vector<quint64> whilePlaying = requested;
+    // Paused, a click away from the box must not finish an edit the first click began.
+    fixture.view.setPlayhead(under, false);
+    fixture.drag(QPoint(600, top + 300), QPoint(600, top + 300), Qt::NoModifier);
+
+    require(whilePlaying.size() == 1, "a click on an annotation while playing did not ask to pause");
+    require(whilePlaying[0] >= under - 2 && whilePlaying[0] <= under + 2,
+            "the pause was not at the sample under the pointer");
+    require(activated == 0 && fixture.changed.empty(),
+            "a click while playing selected or moved the annotation, then or at the next click");
+}
+
 void test_recorder_annotation_is_not_resizable_or_movable()
 {
     Fixture fixture;
@@ -560,6 +622,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     try {
+        test_annotation_layer_tracks_edits_filters_and_playback_pages();
         test_shift_drag_draws_a_box_over_the_dragged_time_and_frequency();
         test_box_drawn_after_scrolling_down_spans_the_dragged_frequencies();
         test_top_edge_dragged_after_scrolling_down_lands_under_the_pointer();
@@ -572,6 +635,7 @@ int main(int argc, char **argv)
         test_hovering_inside_shows_a_move_cursor();
         test_dragging_inside_moves_the_whole_annotation();
         test_clicking_inside_still_selects_the_annotation();
+        test_clicking_inside_an_annotation_while_playing_pauses_there();
         test_recorder_annotation_is_not_resizable_or_movable();
         test_dragging_inside_onto_another_channel_moves_the_annotation_there();
         test_dragging_an_edge_onto_another_channel_resizes_within_its_own();

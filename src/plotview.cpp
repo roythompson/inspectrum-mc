@@ -83,8 +83,7 @@ void PlotView::setChannels(const std::vector<PlotChannel> &channels,
     channelHeaderHovered = false;
     channelDragScrollTimer.stop();
     viewport()->unsetCursor();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+    clearHoverPosition();
     if (mainSampleSource)
         mainSampleSource->unsubscribe(this);
     plots.clear();
@@ -240,8 +239,7 @@ void PlotView::updateHoverPosition(QMouseEvent *event)
     if (!mainSampleSource || mainSampleSource->count() == 0 || !(sampleRate > 0.0)
         || event->pos().x() < 0 || event->pos().x() >= viewport()->width()
         || event->pos().y() < timeRulerHeight()) {
-        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+        clearHoverPosition();
         return;
     }
 
@@ -272,10 +270,20 @@ void PlotView::updateHoverPosition(QMouseEvent *event)
             static_cast<quint64>(sample), sample / sampleRate, frequency,
             spectrogram->utcTimeAt(sample), true,
             spectrogram->powerAtPixel(event->pos().y() - plotY, columnSample));
+        const auto channel = std::find(spectrogramPlots.begin(), spectrogramPlots.end(), spectrogram)
+            - spectrogramPlots.begin();
+        emit channelHoverChanged(static_cast<int>(channel), static_cast<quint64>(sample),
+            spectrogram->frequencyAtPixel(event->pos().y() - plotY, sample, false), true);
         return;
     }
+    clearHoverPosition();
+}
+
+void PlotView::clearHoverPosition()
+{
     emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+                              std::numeric_limits<double>::quiet_NaN());
+    emit channelHoverChanged(-1, 0, 0.0, false);
 }
 
 bool PlotView::isPrimaryPlot(const Plot *plot) const
@@ -357,12 +365,14 @@ void PlotView::updateChannelColorTints()
     const bool colorized = collectionOverlayColorized;
     const bool rgbMix = channelLayout.mode() == CollectionChannelLayout::Mode::Overlay
         && collectionOverlayColorMode == CollectionOverlayColorMode::RgbMix;
+    QList<QColor> tints;
     for (std::size_t index = 0; index < spectrogramPlots.size(); ++index) {
         const char *color = rgbMix ? collectionRgbChannelColorName(index)
                                    : collectionChannelColorName(index);
-        spectrogramPlots[index]->setColorTint(
-            colorized ? QColor(color) : QColor());
+        tints.append(colorized ? QColor(color) : QColor());
+        spectrogramPlots[index]->setColorTint(tints.last());
     }
+    emit channelColorTintsChanged(tints);
 }
 
 bool PlotView::beginZoomWindow(QMouseEvent *event)
@@ -1235,6 +1245,15 @@ bool PlotView::viewportEvent(QEvent *event) {
 
         QMouseEvent *mouseEvent = static_cast<QMouseEvent *>(event);
 
+        if (event->type() == QEvent::MouseButtonPress && playheadFollowing
+            && mouseEvent->button() == Qt::LeftButton
+            && mouseEvent->modifiers() == Qt::NoModifier
+            && mainSampleSource && mainSampleSource->count() > 0
+            && isOverPrimarySpectrogram(mouseEvent->pos().y())) {
+            playheadClickPending = false;
+            emit playheadRequested(sampleAtViewportX(mouseEvent->pos().x()));
+            return true;
+        }
         // A click that barely moves sets the playhead; a longer drag still pans.
         if (playheadClickPending
             && (mouseEvent->pos() - playheadClickStart).manhattanLength() > 4)
@@ -1242,13 +1261,8 @@ bool PlotView::viewportEvent(QEvent *event) {
         if (event->type() == QEvent::MouseButtonRelease && playheadClickPending
             && mouseEvent->button() == Qt::LeftButton) {
             playheadClickPending = false;
-            if (mainSampleSource && mainSampleSource->count() > 0) {
-                const size_t sample = viewRange.minimum
-                    + static_cast<size_t>(std::max(0, mouseEvent->pos().x())) * samplesPerColumn()
-                    + samplesPerColumn() / 2;
-                emit playheadRequested(static_cast<quint64>(
-                    std::min(sample, mainSampleSource->count() - 1)));
-            }
+            if (mainSampleSource && mainSampleSource->count() > 0)
+                emit playheadRequested(sampleAtViewportX(mouseEvent->pos().x()));
         }
 
         if (event->type() == QEvent::MouseButtonPress
@@ -1338,8 +1352,7 @@ bool PlotView::viewportEvent(QEvent *event) {
     }
 
     if (event->type() == QEvent::Leave) {
-        emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+        clearHoverPosition();
         for (auto&& plot : plots) {
             plot->leaveEvent();
         }
@@ -1633,6 +1646,7 @@ void PlotView::paintEvent(QPaintEvent *event)
         }
         painter.fillRect(QRect(0, channelDropIndicatorY - 2, width(), 4), dropColor);
     }
+    paintCrosshair(painter, positioned);
     painter.restore();
     if (cursorsEnabled)
         cursors.paintFront(painter, rect, viewRange);
@@ -1689,9 +1703,17 @@ void PlotView::paintPlayhead(QPainter &painter)
     painter.restore();
 }
 
+quint64 PlotView::sampleAtViewportX(int x)
+{
+    const size_t sample = viewRange.minimum + static_cast<size_t>(std::max(0, x)) * samplesPerColumn()
+        + samplesPerColumn() / 2;
+    return static_cast<quint64>(std::min(sample, mainSampleSource->count() - 1));
+}
+
 void PlotView::setPlayhead(quint64 sample, bool following)
 {
     playheadSample = static_cast<size_t>(sample);
+    playheadFollowing = following;
     if (following && mainSampleSource) {
         const int column = sampleToColumn(playheadSample);
         const int left = horizontalScrollBar()->value();
@@ -2013,8 +2035,7 @@ void PlotView::enableFixedFrequencyView(bool enabled)
 {
     fixedFrequencyViewEnabled = enabled;
     updateFixedFrequencyView();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+    clearHoverPosition();
     viewport()->update();
 }
 
@@ -2064,8 +2085,7 @@ void PlotView::setFrequencyOverride(double frequencyHz, bool enabled)
     for (auto spectrogram : spectrogramPlots)
         spectrogram->setFrequencyOverride(frequencyHz, enabled);
     updateFixedFrequencyView();
-    emit hoverPositionChanged(0, 0.0, 0.0, QString(), false,
-                                  std::numeric_limits<double>::quiet_NaN());
+    clearHoverPosition();
     viewport()->update();
 }
 
@@ -2107,4 +2127,39 @@ int PlotView::sampleToColumn(size_t sample)
 size_t PlotView::columnToSample(int col)
 {
     return col * samplesPerColumn();
+}
+
+void PlotView::setCrosshair(int channel, quint64 sample, double frequencyOffsetHz, bool visible)
+{
+    crosshairChannel = visible ? channel : -1;
+    crosshairSample = sample;
+    crosshairOffsetHz = frequencyOffsetHz;
+    viewport()->update();
+}
+
+void PlotView::paintCrosshair(QPainter &painter, const std::vector<PositionedPlot> &positioned)
+{
+    if (crosshairChannel < 0 || crosshairChannel >= static_cast<int>(spectrogramPlots.size())
+        || crosshairSample < viewRange.minimum)
+        return;
+    const SpectrogramPlot *spectrogram = spectrogramPlots[crosshairChannel];
+    for (const auto &placement : positioned) {
+        if (!placement.primary || placement.plot != spectrogram)
+            continue;
+        const QRect plotRect(0, plotViewportY(placement.y), width(), placement.plot->height());
+        const double column = std::floor(
+            static_cast<double>(crosshairSample - viewRange.minimum) / samplesPerColumn());
+        const double x = column + 0.5;
+        const double y = plotRect.top() + spectrogram->pixelAtFrequencyOffset(
+            crosshairOffsetHz, crosshairSample) + 0.5;
+        painter.save();
+        painter.setClipRect(plotRect, Qt::IntersectClip);
+        // A dark edge keeps the line visible on the bright end of the colour map.
+        for (const QPen &pen : {QPen(QColor(0, 0, 0, 160), 3.0), QPen(Qt::white, 1.0)}) {
+            painter.setPen(pen);
+            painter.drawLine(QPointF(x, plotRect.top()), QPointF(x, plotRect.bottom()));
+            painter.drawLine(QPointF(plotRect.left(), y), QPointF(plotRect.right(), y));
+        }
+        painter.restore();
+    }
 }

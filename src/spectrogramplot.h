@@ -23,6 +23,7 @@
 #include <QCache>
 #include <QColor>
 #include <QFontMetrics>
+#include <QHash>
 #include <QImage>
 #include <QRect>
 #include <QSet>
@@ -104,6 +105,8 @@ public:
     void setColorTint(const QColor &color);
     QColor colorTintValue() const { return colorTint; }
     double frequencyAtPixel(int y, size_t sample, bool absolute) const;
+    // The row, possibly fractional or off the plot, that frequencyAtPixel maps to this offset.
+    double pixelAtFrequencyOffset(double offsetHz, size_t sample) const;
     // The dB the pixel at row y of the column holding sample is coloured by; NaN off
     // the recorded band, or when a heavily decimated column would be too slow to compute.
     double powerAtPixel(int y, size_t sample);
@@ -141,7 +144,7 @@ private:
     std::shared_ptr<SampleSource<std::complex<float>>> inputSource;
     std::vector<AnnotationLocation> visibleAnnotationLocations;
     std::unique_ptr<FFT> fft;
-    std::unique_ptr<float[]> window;
+    std::vector<float> window;
     QCache<TileCacheKey, QPixmap> pixmapCache;
     QCache<TileCacheKey, std::array<float, tileSize>> fftCache;
     uint colormap[256];
@@ -192,6 +195,12 @@ private:
     void paintFrequencyScale(QPainter &painter, QRect &rect,
                              range_t<size_t> sampleRange);
     double centerFrequencyAt(size_t sample) const;
+    // Cache the two different font measurements independently across page turns.
+    QHash<QString, QPair<int, int>> annotationWidths;
+    QFont annotationFont;
+    struct AnnotationLayer;
+    std::unique_ptr<AnnotationLayer> annotationLayer;
+    void drawAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
     void paintAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange);
 };
 

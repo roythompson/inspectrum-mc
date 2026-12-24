@@ -43,6 +43,16 @@ public:
     QString packetUtcTime;
     // Set on annotations drawn in inspectrum-mc, the only ones it edits; -1 otherwise.
     int manualId = -1;
+    // The file's own colour text for this annotation (<namespace>:color), empty when it has none;
+    // kept as text so loading needs only Qt Core.
+    QString color;
+    // The file's transmitter id for this annotation (<namespace>:tx_id), empty when it has none.
+    QString transmitterId;
+    QString protocol;
+    QString rfChannel;
+    QString receiverId;
+    QString advertiser;
+    QString accessAddress;
 
     Annotation(range_t<size_t> sampleRange, range_t<double>frequencyRange, QString label,
                QString comment, QString event = QString(), double centerFrequency = 0.0,

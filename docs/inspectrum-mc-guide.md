@@ -14,6 +14,7 @@ On macOS, read **Ctrl** as **Command** in the shortcuts below.
 - [The Annotations panel](#the-annotations-panel)
 - [The Metadata panel](#the-metadata-panel)
 - [The Periodogram panel](#the-periodogram-panel)
+- [The 3D Spectrum panel](#the-3d-spectrum-panel)
 - [Mouse and keyboard reference](#mouse-and-keyboard-reference)
 - [Extension metadata](#extension-metadata)
 
@@ -206,7 +207,7 @@ at the bottom of the main window and has two parts: a timeline overview
 and a detail table. Drag the splitter between them to resize, or drag the
 panel's top edge to resize the whole panel. The panel opens with every file.
 When the open files have no annotations, it shows only the overview, without
-the table or the **Clear filters** and **Next annotation** buttons.
+the table or the **Clear filters** and **Next** buttons.
 
 ### Timeline overview
 
@@ -253,11 +254,43 @@ The table lists annotations in time order, with these columns: Time, UTC Time,
   row. The matching row is selected and the spectrogram centers on the
   annotation's time, channel and frequency without changing the zoom. A hidden
   channel is shown automatically.
-- **Next annotation** jumps to the next annotation after the selected one when
+- **Next** jumps to the next annotation after the selected one when
   that annotation is in view. Otherwise it starts after the center of the view.
   It wraps around at the end.
 
 ### Filtering
+
+For packet collections, select the file's extension namespace when prompted
+(`gungnir` for the host capture tools). The toolbar appears above the timeline.
+Select **Filters** in the upper left corner of the timeline ruler to hide
+or show the entire toolbar. Hiding it gives the space back to the main
+plot when docked. The app remembers this preference and keeps filters active.
+The number beside **Filters** shows the active filter count. Use **×** to
+clear filters or **▶** to jump to the next annotation even while collapsed.
+Address searches wrap onto a second row in narrow windows.
+
+- Each distinct protocol and optional subprotocol in the metadata gets a
+  checkbox. Select any combination. **Other** covers unclassified annotations
+  in a mixed recording. Scroll horizontally for more choices.
+- **RF channel** lists the radio protocol and channel number. Wi-Fi 6
+  and BLE 6 are separate choices. The table's Channel column still names
+  the receiver stream.
+- Type part of an ID to search without regard to case, or select an exact ID
+  from a dropdown. Counts show distinct start samples for that ID across
+  the recording, so identical copies on paired antennas count once.
+- **Advertiser** includes requests addressed to the advertiser.
+  **Link AA** identifies a connection shared by both endpoints.
+  A short 802.15.4 address may be reused on a different network.
+
+These filters combine with the right-click filters and update the table,
+timeline, 2D and 3D plots and **Next**. **Clear filters** resets
+both sets. The toolbar reads top-level annotation fields in the selected
+namespace. For example, `gungnir:protocol` set to `BLE` and
+`gungnir:subprotocol` set to `Advertising` produce **BLE Advertising**.
+Only the protocol is needed to create a checkbox. The optional fields
+`channel`, `tx_id`, `rx_id`, `advertiser_address` and `access_address` use
+the same prefix. Channel numbers are scoped to the base protocol. Older
+files with only nested decoder records need updated metadata for these filters.
 
 Right-click a marker or any cell in a table row:
 
@@ -266,7 +299,7 @@ Right-click a marker or any cell in a table row:
 - **Add filter (hide matches)** hides annotations with that value.
 
 Filters on different columns combine. They apply to the overview, the table and
-**Next annotation**. **Clear filters** above the overview removes them all.
+**Next**. **Clear filters** above the overview removes them all.
 
 ## The Metadata panel
 
@@ -289,15 +322,18 @@ choose **Copy Value**. Copying an array or object copies it as JSON.
 
 **View → Periodogram** (`Ctrl+Shift+P`) opens a panel that plays the recording
 back in time and plots the power spectrum (dB against frequency) at a playhead.
-While the panel is open, a white playhead line is drawn on the spectrogram.
+While this panel or the 3D Spectrum panel is on screen, a white playhead line is
+drawn on the spectrogram. A panel tabbed behind another isn't on screen.
 
 | Control | Effect |
 |---|---|
 | **Play** / **Pause** (`Space`) | Starts or stops playback. Pressing `Space` while the panel is closed opens it. Playing from the last sample starts again from the beginning. |
-| Speed | Seconds of recording played per second. **1×** is real time; 0.1×, 0.01× and 0.001× slow it down, and 2× and 4× speed it up. |
+| Speed slider | Seconds of recording played per second, shown beside the slider. **1×** is real time; drag left down to 0.001× or right up to 4×. The scale is logarithmic, so each step changes the speed by the same proportion. |
 | **Loop** | Continues from the start when playback reaches the end. Without it, playback stops on the last sample. |
 | **Average** | The number of consecutive FFTs around the playhead whose power is averaged. |
-| **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. **Reset** restarts it from the current spectrum. |
+| **Max hold** | Adds a fainter trace holding the highest power seen in each bin during playback. Choosing Density turns it on and choosing Lines turns it off; either can be changed after. With Lines it holds until **Reset**, which restarts it from the current spectrum; with Density it falls back toward the live spectrum at the **Persistence** rate. |
+| **Density** / **Lines** menu | **Density** (the default) draws a fading density under the traces; **Lines** draws the traces alone. |
+| **Persistence** | The slider beside that menu, with its value in seconds: with Density, the seconds the density, and Max hold's height above the live spectrum, take to fall to half, from 0 to 2 s (0.5 s at first). At 0 only the current redraw's FFTs are shown and Max hold follows the live spectrum; at the right end, **Hold**, neither falls. |
 
 The time of the playhead is shown at the right of the panel.
 
@@ -310,7 +346,9 @@ window; it then stays docked when you close and reopen it.
   pointer. A dashed line marks the frequency, a dot marks each trace's value,
   and a box near the pointer lists the frequency and each channel's power in dB.
   Both snap to the nearest FFT bin and update during playback.
-- **Click** the spectrogram to move the playhead there. Dragging still pans.
+- **Click** the spectrogram to move the playhead there; during playback the
+  click also stops it, even on an annotation or cursor. While paused, dragging
+  still pans and annotations can be edited.
 - **Hovering** the spectrogram while paused shows the spectrum under the pointer.
   Moving the pointer off the spectrogram returns to the playhead.
 - During playback the spectrogram scrolls to keep the playhead in view.
@@ -328,11 +366,135 @@ window; it then stays docked when you close and reopen it.
 - A real-valued recording shows only positive frequencies, as the spectrogram
   does.
 
+**The density.** With the menu on **Density**, the plot is also a grid of how
+often each power was seen at each frequency, in the manner of fosphor. Every FFT
+adds one hit per frequency bin, at the height of its power, and hits fade by half
+every **Persistence** seconds of real time, so the picture fades at the same pace
+whatever the playback speed. A cell hit once is drawn a quarter of the way up the
+colours (dark blue on a single channel), and brighter the more often it was hit,
+on a log scale, so a rare burst is easy to see. Signals that keep coming back glow,
+a lone burst flashes and fades, and the noise floor forms a band. The colours
+are the spectrogram's; with several channels each channel's density is drawn in
+its channel colour, and where two channels overlap their light adds. Powers
+above **Power max** or below **Power min** are counted at the top or bottom edge.
+The density uses single FFTs: **Average** applies to the trace only.
+
+While playing, each redraw counts every FFT the playhead passed since the last
+redraw. When more passed than can be counted in time (more than 8,192 per
+channel, as at 4× on a fast recording), an even spread of them is counted and
+**1 in N FFTs** shows next to the playhead time. While paused, the density is
+built from the 256 FFTs around the playhead, or around the pointer while it
+hovers the spectrogram. Changing the FFT size, power range, sample rate,
+frequency mode or channels starts it afresh.
+
 **Real time and what you see.** The plot is redrawn about 30 times a second. At
 1× each redraw shows the FFT, or the **Average** of FFTs, at the playhead at
 that moment, so at high sample rates most of the signal between two redraws is
-never plotted. A short burst can fall between redraws; slow playback down,
-raise **Average**, or use **Max hold** to catch it.
+never in the trace. A short burst can fall between redraws; the density counts
+it, and slowing playback down or raising **Average** brings it into the trace.
+**Max hold** keeps only what the trace showed, so it misses such a burst too.
+With Density, Max hold jumps up with each burst the trace shows and then falls
+back toward the live spectrum, so recent peaks stand out and old ones sink away.
+
+## The 3D Spectrum panel
+
+**View → 3D Spectrum** (`Ctrl+Shift+D`) opens a panel that draws the time window
+on screen in the spectrogram as a surface: frequency runs left to right, time
+runs from the back (earliest) to the front (latest), and power sets both the
+height and the color. The panel is drawn on the GPU, with Metal on macOS and
+OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
+
+- The surface follows the spectrogram: pan or zoom there and it rebuilds a
+  moment after you stop. It uses the spectrogram's FFT size, **Power min** and
+  **Power max** (Power max is the top of the surface and Power min the floor),
+  and the channel's tint when overlay colors are on.
+- With several channels, **Layout** at the top left chooses how they're shown:
+  - **Single** shows one channel, chosen from the list beside it.
+  - **Side by side** shows every channel shown in the spectrogram (ticked in
+    the Controls dock), left to right in channel order, with a gap between
+    them. Each has its own frequency axis; the time axis and dB scale are
+    drawn once.
+  - **Stacked** shows the same channels as layers, the first on top, spaced so
+    that peaks never reach the layer above. The camera drops to look across
+    the layers; **Reset view** returns to that view. The bottom layer carries
+    the frequency and time axes, and each layer shows its Power min and max.
+  - **Overlay** plots the visible channels on one frequency axis. Turn on
+    **Absolute frequency** to see low and high bands side by side, with a
+    small gap for skipped frequencies. Overlapping bands share the same
+    space. The nearest surface hides those behind it. Turn off **Absolute
+    frequency** to compare offsets from each channel’s center frequency.
+    The label for each band lists its channels.
+
+  In all multi-channel layouts, ticking or unticking a
+  channel in the Controls dock adds or removes its surface, and hovering a
+  surface reads that channel's cell, its name first. The badge reads MAX HOLD
+  only when every channel shown has every FFT. While playing, every channel
+  keeps 16 FFTs per row, so with many channels the surfaces may update less
+  often.
+- Axis labels show frequency along the front edge, time along the side edge
+  and a dB scale at the corner. They move to whichever edges face you as you
+  orbit. Frequencies are absolute or relative to match the spectrogram's
+  setting, and the frequency override applies. With several channels, the
+  top-left corner names the one shown.
+- **Annotations** draws the recording's annotation boxes on the surface:
+  **Outlines** drapes each box's edges on the surface, and **Cages** stands each
+  box from the floor to Power max. **Off** hides them in 3D only. The 3D shows
+  the same annotations as the spectrogram: none while the Controls dock's
+  annotations checkbox is unticked, and only those the annotation timeline's
+  filters let through. State lanes (invalid data, calibration) and full-height
+  markers (context, state events) are not drawn in 3D. Each box takes the
+  annotation's own colour from the file (`<namespace>:color`, for example
+  `gungnir:color` with `--sigmf-namespace gungnir`), or the spectrogram's
+  colour if it has none. When annotations name transmitters, the control
+  beside **Annotations** can switch to **Transmitters**: each transmitter gets
+  its own colour, the same on every channel, and boxes naming none are grey.
+  The transmitter is the annotation's `<namespace>:tx_id`, or else a `TX <id>`
+  field in its label (as in `802.11b #277 | Beacon | TX fc:3d:73:d7:9e:09`).
+  Labels float above their boxes on a thin line, each
+  field of the label (split at " | ") on its own line, a long field cut short
+  with "…". Where labels would overlap, the nearest is drawn
+  and the others are left out; hovering a box still names it. Annotations you
+  draw or edit in the spectrogram appear in 3D at once.
+- Hover over the surface to mark a cell; the line under the surface reads its
+  frequency, time and power, the power being the dB the cell's height and
+  color come from, and the label of the annotation box it lies in, if any (the
+  smallest, where boxes overlap). With **Comments** ticked in the Controls dock,
+  a tooltip shows that annotation's comment, as in the spectrogram. A crosshair
+  marks the same point in the spectrogram, and hovering the spectrogram marks
+  its point on the surface the same way.
+- While the panel floats, a scrollbar under the surface moves through the
+  recording, its handle as long as the window; docked, it is hidden, since the
+  spectrogram beside it does the same. Wherever the panel is, **Alt+wheel**
+  (Option+wheel on a Mac) over the surface steps a tenth of the window, toward
+  you for later. Either one scrolls the spectrogram too. While playing, they move the playhead instead, and playback
+  carries on from there.
+- Drag to orbit, Shift+drag or right-drag to pan, and use the wheel to zoom.
+  Double-click or **Reset view** returns to the starting view. **Height** sets
+  how far Power max stands above Power min.
+- When the panel floats in its own window, double-clicking its title bar fills
+  the screen with it, and double-clicking again restores its size. To dock it,
+  drag it onto the main window. **View → Periodogram and 3D Side by Side** docks
+  the Periodogram and the 3D Spectrum across the top of the main window, side by
+  side at equal widths, opening whichever is closed.
+- The badge at the top right reads **MAX HOLD** when every FFT in the window is
+  in the surface; each cell holds the loudest power that falls in it, as the
+  zoomed-out spectrogram does. A wide window first shows a quick preview built
+  from 8192 FFTs, and the badge reads **SAMPLED**: each time row holds an even
+  spread of FFTs, so a short burst can be missed. The panel then adds every FFT,
+  using all but one of the computer's cores, and the badge counts the rows done
+  (**SAMPLED 37%**) until it reads MAX HOLD. On a recent multi-core Mac the
+  whole of a 3-second, 61.44 MS/s recording takes under a second.
+- The row under the panel's controls has the same **Play** / **Pause**, speed slider,
+  **Loop** and playhead time as the Periodogram. Both rows control the one
+  playback and show each other's changes; Play here doesn't open the Periodogram.
+- While playback runs, the surface follows the playhead instead of
+  the spectrogram's page: it shows a stretch as long as the spectrogram's
+  window, ending at the playhead, and slides forward as the recording plays,
+  so the newest time is always the front edge. Rows hold up to 16 FFTs while
+  playing, so a wide window reads **SAMPLED**. Pause and the surface stays where
+  it stopped and fills in to MAX HOLD; pan or zoom the spectrogram afterwards
+  to bring back its window. At real time a window shorter than a frame of
+  playback (about 33 ms) is replaced whole each frame rather than sliding.
 
 ## Mouse and keyboard reference
 
@@ -345,7 +507,8 @@ raise **Average**, or use **Max hold** to catch it.
 | `Ctrl+C` | Metadata panel | Copy the selected value |
 | `Ctrl+Shift+P` | Anywhere | Show or hide the Periodogram panel |
 | `Space` | Anywhere | Play or pause the periodogram playback |
-| Click | Spectrogram | Move the periodogram playhead |
+| `Ctrl+Shift+D` | Anywhere | Show or hide the 3D Spectrum panel |
+| Click | Spectrogram | Move the periodogram playhead, stopping playback |
 | Shift+drag | Spectrogram | Draw a box and add an annotation |
 | Drag an edge or corner of your annotation | Spectrogram | Resize it |
 | Drag inside your annotation | Spectrogram | Move it, onto another channel if dropped there |
@@ -369,6 +532,12 @@ show richer annotations. The keys use the `mc:` namespace by default, for
 example `mc:event`. To read files that use another namespace, start
 inspectrum-mc with `--sigmf-namespace <name>`; for example,
 `--sigmf-namespace acme` reads `acme:event`.
+
+Without `--sigmf-namespace`, if a file you open or add has none of these keys
+under the namespace being read but does have them under another, inspectrum-mc
+asks whether to read that one instead, naming it. **Yes** reads it for the rest
+of the session; **No** opens the file without its extension keys and doesn't
+offer that name again.
 
 Every key is optional. Files without them open normally.
 
@@ -401,6 +570,8 @@ Read from each entry in a recording's `annotations` array.
 | `mc:event` | string | Event type; see the next table. |
 | `mc:datetime` | string, ISO 8601 UTC | Shown in the **UTC Time** column and used to calculate **Hover UTC**. |
 | `mc:packet_datetime` | string, ISO 8601 UTC | Read, but not currently displayed. |
+| `mc:color` | string, a colour such as `#32E875` | The box's colour in the 3D Spectrum panel. |
+| `mc:tx_id` | string | The transmitter, for colouring 3D boxes by transmitter. Without it, a `TX <id>` field in `core:label` is used. |
 | `mc:gps` | object | GPS fix, shown in the Comment column for `gps` events and for `pps` events without a `core:comment`. Fields: `fix_datetime`, `latitude_degrees`, `longitude_degrees`, `altitude_meters`, `speed_over_ground_meters_per_second`, `heading_degrees`, `track_degrees`. |
 | `mc:gps_status` | object | GPS receiver state for `gps` and `pps` events. Fields: `state_name` (e.g. `locked`, `holdover`) and `geolocation_valid` (boolean). |
 | `mc:ins` | object | Inertial navigation fix for `navigation` events, with the same fields as `mc:gps`. When `fix_datetime` can be placed on the timeline, the event is drawn at the fix time rather than at the annotation's sample. |

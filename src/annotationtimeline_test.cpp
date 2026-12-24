@@ -8,6 +8,11 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QEventLoop>
+#include <QTimer>
 #include <QHeaderView>
 #include <QImage>
 #include <QMainWindow>
@@ -16,6 +21,7 @@
 #include <QPushButton>
 #include <QSplitter>
 #include <QTreeWidget>
+#include <QToolButton>
 #include <QWidget>
 
 #include <cmath>
@@ -27,6 +33,137 @@ static void require(bool condition, const char *message)
 {
     if (!condition)
         throw std::runtime_error(message);
+}
+
+static void testCollapsedFiltersReturnSpaceToPlot()
+{
+    QMainWindow window;
+    window.setAnimated(false);
+    auto plot = new QWidget;
+    window.setCentralWidget(plot);
+    auto timeline = new AnnotationTimeline("Annotations", &window);
+    window.addDockWidget(Qt::BottomDockWidgetArea, timeline);
+    auto toggle = timeline->findChild<QToolButton *>("toggleAnnotationFilters");
+    const bool initial = toggle->isChecked();
+    toggle->setChecked(true);
+    AnnotationTimelineEntry packet;
+    packet.protocol = "Telemetry";
+    packet.rfChannel = "Telemetry ch 1";
+    packet.transmitterId = "sender";
+    packet.receiverId = "receiver";
+    packet.accessAddress = "link";
+    packet.advertiser = "advertiser";
+    timeline->setAnnotations({packet}, 1e6, 1000);
+    auto settle = []() {
+        for (int i = 0; i < 5; ++i)
+            QApplication::processEvents();
+    };
+    window.show();
+    for (int width : {1300, 540}) {
+        window.resize(width, 760);
+        settle();
+        window.resizeDocks({timeline}, {280}, Qt::Vertical);
+        settle();
+        const int expanded = plot->height();
+        toggle->click();
+        settle();
+        const int gained = plot->height() - expanded;
+        require(gained > 0 && std::abs(gained - timeline->hiddenFilterHeight()) <= 1
+                    && toggle->isVisible(), "collapsed row did not return space to plot");
+        toggle->click();
+        settle();
+        require(std::abs(plot->height() - expanded) <= 1, "expanding changed the original dock height");
+    }
+    toggle->setChecked(initial);
+}
+
+static void testPacketFilters()
+{
+    AnnotationTimeline timeline("Annotations");
+    AnnotationTimelineEntry wifi{100, 110, 0, "Low", "", "Packet", "", 0, 0, 0};
+    wifi.protocol = "Wi-Fi";
+    wifi.rfChannel = "Wi-Fi ch 6";
+    wifi.transmitterId = "aa:bb:cc";
+    wifi.receiverId = "ff:ff:ff";
+    auto paired = wifi;
+    paired.channel = 1;
+    paired.channelLabel = "Low 2";
+    auto adv = wifi;
+    adv.annotationIndex = 1;
+    adv.protocol = "BLE advertising";
+    adv.rfChannel = "BLE ch 38";
+    adv.advertiser = adv.receiverId = "aa:11:22";
+    auto data = AnnotationTimelineEntry{200, 210, 0, "Low", "", "Link", "", 0, 0, 2};
+    data.protocol = "BLE data";
+    data.rfChannel = "BLE ch 6";
+    data.accessAddress = "0xABCD1234";
+    timeline.setAnnotations({wifi, paired, adv, data}, 1e6, 1000);
+    auto toggle = timeline.findChild<QToolButton *>("toggleAnnotationFilters");
+    require(toggle && !toggle->isHidden(), "no filter toggle");
+    const bool expanded = toggle->isChecked();
+    toggle->setChecked(true);
+    auto choose = [&](const char *name, const QString &value) {
+        auto box = timeline.findChild<QComboBox *>(name);
+        require(box && box->findData(value) > 0, "missing filter value");
+        box->setCurrentIndex(box->findData(value));
+        box->activated(box->currentIndex());
+    };
+    auto visible = [&] { return timeline.visibleAnnotationIndices(); };
+    for (auto check : timeline.findChildren<QCheckBox *>())
+        if (check->text() == "Wi-Fi")
+            check->click();
+    require(visible()[0] == QSet<int>({1, 2}) && visible()[1].isEmpty(), "Wi-Fi still visible");
+    choose("packetAdvertiser", "aa:11:22");
+    choose("packetRx", "aa:11:22");
+    require(visible()[0] == QSet<int>({1}), "advertiser filter lost the scan request");
+    timeline.clearAnnotationFilters();
+    choose("packetAA", "0xABCD1234");
+    require(visible()[0] == QSet<int>({2}), "link filter included another packet");
+    toggle->click();
+    require(!timeline.findChild<QComboBox *>("packetAA")->isVisibleTo(&timeline)
+            && timeline.hasActiveFilters() && visible()[0] == QSet<int>({2}),
+            "hiding the filters cleared the link selection");
+    AnnotationTimeline reopened("Annotations");
+    require(!reopened.findChild<QToolButton *>("toggleAnnotationFilters")->isChecked(),
+            "collapsed preference did not persist");
+    toggle->click();
+    require(timeline.findChild<QComboBox *>("packetAA")->currentData() == "0xABCD1234",
+            "expanding lost the selected link");
+    choose("packetChannel", "Wi-Fi ch 6");
+    require(visible()[0].isEmpty(), "matched BLE channel by Wi-Fi channel number");
+    toggle->click();
+    timeline.findChild<QPushButton *>("clearAnnotationFiltersButton")->click();
+    require(!timeline.hasActiveFilters() && !toggle->isChecked(),
+            "clearing hidden filters failed");
+    toggle->click();
+    auto tx = timeline.findChild<QComboBox *>("packetTx");
+    require(tx && tx->itemText(1).endsWith("(1)"), "paired stream inflated count");
+    tx->lineEdit()->insert("BB:CC");
+    QEventLoop loop;
+    QTimer::singleShot(300, &loop, &QEventLoop::quit);
+    loop.exec();
+    require(visible()[0] == QSet<int>({0, 1}) && visible()[1].contains(0), "substring filter failed");
+    timeline.showOnlyAnnotationChannel("Low");
+    timeline.replaceAnnotations({wifi, paired, adv, data});
+    require(visible()[1].isEmpty() && visible()[0].size() == 2, "edit lost filters");
+    timeline.clearAnnotationFilters();
+    require(!timeline.hasActiveFilters() && visible()[0].size() == 3, "clear failed");
+    choose("packetTx", "aa:bb:cc");
+    timeline.setAnnotations({data}, 1e6, 1000);
+    require(!timeline.hasActiveFilters() && visible()[0].contains(2), "stale filters after reload");
+    AnnotationTimelineEntry custom;
+    custom.protocol = "Novel telemetry";
+    custom.annotationIndex = 0;
+    timeline.setAnnotations({custom}, 1e6, 1000);
+    auto choices = timeline.findChildren<QCheckBox *>();
+    require(choices.size() == 1 && choices.front()->text() == "Novel telemetry"
+            && !choices.front()->isHidden(), "protocol-only recording failed discovery");
+    choices.front()->click();
+    require(visible()[0].isEmpty(), "unknown protocol checkbox did not filter");
+    timeline.replaceAnnotations({custom, AnnotationTimelineEntry{}});
+    require(timeline.findChildren<QCheckBox *>().size() == 2 && timeline.hasActiveFilters(),
+            "manual edits did not preserve discovered filters");
+    toggle->setChecked(expanded);
 }
 
 static void testSampleRateChange()
@@ -90,6 +227,8 @@ int main(int argc, char **argv)
 {
     QApplication application(argc, argv);
     try {
+        testCollapsedFiltersReturnSpaceToPlot();
+        testPacketFilters();
         testSampleRateChange();
         testReplacedAnnotationsKeepFilters();
         AnnotationTimeline timeline("Annotations");

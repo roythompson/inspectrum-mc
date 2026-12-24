@@ -35,7 +35,9 @@
 #include <cstdlib>
 #include <limits>
 #include <mutex>
+#include "spectrogramcolormap.h"
 #include "spectrogramdecimation.h"
+#include "spectrumline.h"
 #include "util.h"
 
 struct AsyncTileRequest
@@ -79,34 +81,6 @@ static bool asyncRequestIsCurrent(const std::shared_ptr<AsyncSpectrogramState> &
                                   quint64 generation)
 {
     return state->alive.load() && state->generation.load() == generation;
-}
-
-static void calculateAsyncFFTLine(
-    const std::shared_ptr<SampleSource<std::complex<float>>> &source,
-    FFT &fft, const std::vector<float> &window, int fftSize,
-    float *destination, size_t sample)
-{
-    const size_t firstSample = sample > static_cast<size_t>(fftSize / 2)
-        ? sample - fftSize / 2 : 0;
-    auto buffer = source->getSamples(firstSample, fftSize);
-    if (!buffer) {
-        std::fill(destination, destination + fftSize,
-                  -std::numeric_limits<float>::infinity());
-        return;
-    }
-
-    for (int index = 0; index < fftSize; ++index)
-        buffer[index] *= window[index];
-    fft.process(buffer.get(), buffer.get());
-
-    const float invFFTSize = 1.0f / fftSize;
-    const float logMultiplier = 10.0f / log2f(10.0f);
-    for (int index = 0; index < fftSize; ++index) {
-        const int reordered = index ^ (fftSize >> 1);
-        const auto value = buffer[reordered] * invFFTSize;
-        const float power = value.real() * value.real() + value.imag() * value.imag();
-        destination[index] = log2f(power) * logMultiplier;
-    }
 }
 
 static QImage renderTileImage(const float *powers,
@@ -212,11 +186,7 @@ static void runAsyncSpectrogramWorker(
         if (preparedFFTSize != request.key.fftSize) {
             fft.reset(new FFT(request.key.fftSize, FFTW_ESTIMATE));
             preparedFFTSize = request.key.fftSize;
-            window.resize(preparedFFTSize);
-            for (int index = 0; index < preparedFFTSize; ++index) {
-                window[index] = 0.5f * (1.0f
-                    - cos(Tau * index / (preparedFFTSize - 1)));
-            }
+            window = hannWindow(preparedFFTSize);
         }
 
         std::vector<float> maxima(
@@ -237,9 +207,8 @@ static void runAsyncSpectrogramWorker(
                 const size_t sample = request.key.sample
                     + (static_cast<size_t>(x) * request.key.timeDecimation + bin)
                         * baseStride;
-                calculateAsyncFFTLine(
-                    request.source, *fft, window, request.key.fftSize,
-                    line.data(), sample);
+                computeSpectrumLine(*request.source, *fft, window.data(),
+                                    request.key.fftSize, sample, line.data());
                 if (request.fixedFrequencyView
                     && request.fixedFrequencyMaximumHz
                         > request.fixedFrequencyMinimumHz
@@ -295,6 +264,43 @@ static void runAsyncSpectrogramWorker(
     state->workerRunning = false;
 }
 
+
+// The playhead and crosshair advance independently of the annotations.
+// Keep a single transparent layer and its matching hit targets per plot.
+struct SpectrogramPlot::AnnotationLayer
+{
+    QImage pixels;
+    QRect rect;
+    QRect bounds;
+    QFont font;
+    size_t first, last, stride;
+    double rate, low, high;
+    bool fixed, selected, filtered;
+    size_t selectedSample;
+    double selectedOffset;
+    QString channel;
+    int row;
+    QSet<int> indices;
+    std::vector<Annotation> entries;
+
+    bool matches(const std::vector<Annotation> &list) const
+    {
+        // Sources allow in-place edits, including edits that only affect a tooltip.
+        return entries.size() == list.size()
+            && std::equal(entries.begin(), entries.end(), list.begin(),
+                          [](const Annotation &a, const Annotation &b) {
+                return a.sampleRange.minimum == b.sampleRange.minimum
+                    && a.sampleRange.maximum == b.sampleRange.maximum
+                    && a.frequencyRange.minimum == b.frequencyRange.minimum
+                    && a.frequencyRange.maximum == b.frequencyRange.maximum
+                    && a.centerFrequency == b.centerFrequency && a.manualId == b.manualId
+                    && a.label == b.label && a.comment == b.comment && a.event == b.event
+                    && a.utcTime == b.utcTime && a.packetSample == b.packetSample
+                    && a.packetUtcTime == b.packetUtcTime && a.color == b.color
+                    && a.transmitterId == b.transmitterId;
+            });
+    }
+};
 
 SpectrogramPlot::SpectrogramPlot(std::shared_ptr<SampleSource<std::complex<float>>> src) : Plot(src), inputSource(src), fftSize(512), tuner(fftSize, this)
 {
@@ -357,6 +363,26 @@ double SpectrogramPlot::frequencyAtPixel(int y, size_t sample,
     return absolute ? centerFrequencyAt(sample) + offset : offset;
 }
 
+double SpectrogramPlot::pixelAtFrequencyOffset(double offsetHz, size_t sample) const
+{
+    const double rate = sampleRate > 0.0 ? sampleRate : inputSource->rate();
+    if (!(rate > 0.0) || height() <= 0)
+        return -1.0;
+
+    double position;
+    if (fixedFrequencyViewEnabled
+        && fixedFrequencyMaximumHz > fixedFrequencyMinimumHz) {
+        const double frequency = offsetHz + centerFrequencyAt(sample);
+        position = (fixedFrequencyMaximumHz - frequency)
+            / (fixedFrequencyMaximumHz - fixedFrequencyMinimumHz);
+    } else if (inputSource->realSignal()) {
+        position = 1.0 - 2.0 * offsetHz / rate;
+    } else {
+        position = 0.5 - offsetHz / rate;
+    }
+    return position * height() - 0.5;
+}
+
 double SpectrogramPlot::powerAtPixel(int y, size_t sample)
 {
     const double unknown = std::numeric_limits<double>::quiet_NaN();
@@ -389,16 +415,8 @@ double SpectrogramPlot::centerFrequencyAt(size_t sample) const
 
 void SpectrogramPlot::updateColormap()
 {
-    for (int i = 0; i < 256; i++) {
-        const float p = static_cast<float>(i) / 256.0f;
-        if (colorTint.isValid()) {
-            colormap[i] = QColor::fromHsvF(
-                colorTint.hsvHueF(), colorTint.hsvSaturationF(),
-                colorTint.valueF() * (1.0f - p)).rgba();
-        } else {
-            colormap[i] = QColor::fromHsvF(p * 0.83f, 1.0, 1.0 - p).rgba();
-        }
-    }
+    const std::array<QRgb, 256> shared = spectrogramColormap(colorTint);
+    std::copy(shared.begin(), shared.end(), colormap);
 }
 
 void SpectrogramPlot::invalidateEvent()
@@ -602,6 +620,54 @@ void SpectrogramPlot::paintFrequencyScale(
 
 void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
 {
+    const auto &entries = inputSource->annotationList;
+    const auto *device = painter.device();
+    const qreal ratio = device->devicePixelRatioF();
+    const QRect bounds = rect.adjusted(-2, -2, 2, 2).intersected(painter.viewport());
+    const double rate = sampleRate > 0 ? sampleRate : inputSource->rate();
+    if (entries.empty() || bounds.isEmpty() || !(rate > 0)) {
+        visibleAnnotationLocations.clear();
+        annotationLayer.reset();
+        return;
+    }
+    const auto *layer = annotationLayer.get();
+    if (!layer || layer->rect != rect || layer->bounds != bounds
+        || layer->pixels.devicePixelRatio() != ratio || layer->font != painter.font()
+        || layer->first != sampleRange.minimum || layer->last != sampleRange.maximum
+        || layer->stride != getStride() || layer->rate != rate
+        || layer->fixed != fixedFrequencyViewEnabled || layer->low != fixedFrequencyMinimumHz
+        || layer->high != fixedFrequencyMaximumHz || layer->channel != channelLabel
+        || layer->row != channelLabelRow || layer->filtered != annotationVisibilityFilterEnabled
+        || layer->indices != visibleAnnotationIndices || layer->selected != selectedAnnotationEnabled
+        || layer->selectedSample != selectedAnnotationSample
+        || layer->selectedOffset != selectedAnnotationFrequencyOffsetHz || !layer->matches(entries)) {
+        annotationLayer.reset();
+        QImage image(qCeil(bounds.width() * ratio), qCeil(bounds.height() * ratio),
+                     QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull()) {
+            drawAnnotations(painter, rect, sampleRange);
+            return;
+        }
+        image.setDevicePixelRatio(ratio);
+        image.fill(Qt::transparent);
+        QPainter overlay(&image);
+        overlay.setFont(painter.font());
+        overlay.setRenderHints(painter.renderHints());
+        overlay.translate(-bounds.topLeft());
+        drawAnnotations(overlay, rect, sampleRange);
+        overlay.end();
+        annotationLayer.reset(new AnnotationLayer{
+            std::move(image), rect, bounds, painter.font(), sampleRange.minimum, sampleRange.maximum,
+            getStride(), rate, fixedFrequencyMinimumHz, fixedFrequencyMaximumHz,
+            fixedFrequencyViewEnabled, selectedAnnotationEnabled, annotationVisibilityFilterEnabled,
+            selectedAnnotationSample, selectedAnnotationFrequencyOffsetHz, channelLabel,
+            channelLabelRow, visibleAnnotationIndices, entries});
+    }
+    painter.drawImage(bounds.topLeft(), annotationLayer->pixels);
+}
+
+void SpectrogramPlot::drawAnnotations(QPainter &painter, QRect &rect, range_t<size_t> sampleRange)
+{
     const double annotationRate = sampleRate > 0 ? sampleRate : inputSource->rate();
     if (!(annotationRate > 0))
         return;
@@ -612,6 +678,10 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
     QFontMetrics fm(painter.font());
 
     visibleAnnotationLocations.clear();
+    if (annotationFont != painter.font() || annotationWidths.size() > 16384) {
+        annotationWidths.clear();
+        annotationFont = painter.font();
+    }
     std::vector<QRect> occupiedLabelRects;
     if (!channelLabel.isEmpty())
         occupiedLabelRects.push_back(channelLabelRect(rect, fm));
@@ -620,8 +690,10 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
                                            const QString &text,
                                            bool selected) {
         const int labelHeight = fm.height() + 4;
-        const int labelWidth = std::min(
-            fm.horizontalAdvance(text) + 8, std::max(1, rect.width() - 8));
+        auto &advance = annotationWidths[text].first;
+        if (!advance)
+            advance = fm.horizontalAdvance(text) + 8;
+        const int labelWidth = std::min(advance, std::max(1, rect.width() - 8));
         int labelX = markerX + 2;
         if (labelX + labelWidth > rect.right() + 1)
             labelX = markerX - labelWidth - 2;
@@ -679,7 +751,16 @@ void SpectrogramPlot::paintAnnotations(QPainter &painter, QRect &rect, range_t<s
             return;
         const bool stateInterval = a.event == "data_invalid"
             || a.event == "calibration";
-        size_t labelLength = fm.boundingRect(a.label).width() * getStride();
+        if (a.sampleRange.minimum > sampleRange.maximum)
+            return;
+        // Only labels starting left of the viewport can extend an otherwise invisible box.
+        size_t labelLength = 0;
+        if (a.sampleRange.maximum < sampleRange.minimum) {
+            auto &width = annotationWidths[a.label].second;
+            if (!width)
+                width = fm.boundingRect(a.label).width();
+            labelLength = width * getStride();
+        }
 
         // Check if:
         //  (1) End of annotation (might be maximum, or end of label text) is still visible in time
@@ -1164,39 +1245,8 @@ float* SpectrogramPlot::getFFTTile(size_t tile, int decimation)
 
 void SpectrogramPlot::getLine(float *dest, size_t sample)
 {
-    if (inputSource && fft) {
-        // Make sample be the midpoint of the FFT, unless this takes us
-        // past the beginning of the inputSource (if we remove the
-        // std::max(·, 0), then an ugly red bar appears at the beginning
-        // of the spectrogram with large zooms and FFT sizes).
-        const auto first_sample = std::max(static_cast<ssize_t>(sample) - fftSize / 2,
-                        static_cast<ssize_t>(0));
-        auto buffer = inputSource->getSamples(first_sample, fftSize);
-        if (buffer == nullptr) {
-            auto neg_infinity = -1 * std::numeric_limits<float>::infinity();
-            for (int i = 0; i < fftSize; i++, dest++)
-                *dest = neg_infinity;
-            return;
-        }
-
-        for (int i = 0; i < fftSize; i++) {
-            buffer[i] *= window[i];
-        }
-
-        fft->process(buffer.get(), buffer.get());
-        const float invFFTSize = 1.0f / fftSize;
-        const float logMultiplier = 10.0f / log2f(10.0f);
-        for (int i = 0; i < fftSize; i++) {
-            // Start from the middle of the FFTW array and wrap
-            // to rearrange the data
-            int k = i ^ (fftSize >> 1);
-            auto s = buffer[k] * invFFTSize;
-            float power = s.real() * s.real() + s.imag() * s.imag();
-            float logPower = log2f(power) * logMultiplier;
-            *dest = logPower;
-            dest++;
-        }
-    }
+    if (inputSource && fft)
+        computeSpectrumLine(*inputSource, *fft, window.data(), fftSize, sample, dest);
 }
 
 size_t SpectrogramPlot::getStride()
@@ -1284,10 +1334,7 @@ void SpectrogramPlot::setFFTSize(int size)
     fftSize = size;
     fft.reset(new FFT(fftSize));
 
-    window.reset(new float[fftSize]);
-    for (int i = 0; i < fftSize; i++) {
-        window[i] = 0.5f * (1.0f - cos(Tau * i / (fftSize - 1)));
-    }
+    window = hannWindow(fftSize);
 
     if (inputSource->realSignal()) {
         setHeight(fftSize/2);
@@ -1377,7 +1424,11 @@ void SpectrogramPlot::setFrequencyOverride(double frequencyHz, bool enabled)
 
 void SpectrogramPlot::enableAnnotations(bool enabled)
 {
-   sigmfAnnotationsEnabled = enabled;
+    sigmfAnnotationsEnabled = enabled;
+    if (!enabled) {
+        annotationLayer.reset();
+        annotationWidths.clear();
+    }
 }
 
 void SpectrogramPlot::setAnnotationVisibilityFilter(

@@ -16,9 +16,11 @@
 #include <vector>
 
 class AnnotationTimelineOverview;
+class PacketFilterBar;
 class QEvent;
 class QPoint;
 class QPushButton;
+class QToolButton;
 class QSplitter;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -37,6 +39,12 @@ struct AnnotationTimelineEntry
     double frequencyOffsetHz = 0.0;
     int annotationIndex = -1;
     QString utcTime;
+    QString transmitterId;
+    QString protocol;
+    QString rfChannel;
+    QString receiverId;
+    QString advertiser;
+    QString accessAddress;
 };
 
 struct AnnotationTimelineMagnitude
@@ -60,6 +68,7 @@ public:
                        std::vector<AnnotationTimelineMagnitude> magnitudes);
     void setVisibleRange(quint64 sampleStart, quint64 sampleEnd);
     bool hasActiveFilters() const;
+    int hiddenFilterHeight() const;
     std::vector<QSet<int>> visibleAnnotationIndices() const;
 
 public slots:
@@ -94,6 +103,9 @@ protected:
 
 private:
     AnnotationTimelineOverview *overview;
+    PacketFilterBar *packetFilters;
+    QToolButton *filterToggle;
+    void updateFilterToggle();
     QPushButton *nextAnnotationButton;
     QPushButton *clearFiltersButton;
     QWidget *dockResizeHandle;
