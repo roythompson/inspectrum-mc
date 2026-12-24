@@ -159,8 +159,6 @@ void Spectrum3DView::initialize(QRhiCommandBuffer *)
 {
     for (Surface &surface : surfaces)
         surface.initialized = false;
-    // Logged, not a tooltip: a widget tooltip would cover the annotation comment shown on hover.
-    qInfo("3D spectrum rendering with %s", rhi()->backendName());
 }
 
 void Spectrum3DView::render(QRhiCommandBuffer *commandBuffer)
