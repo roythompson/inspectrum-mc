@@ -41,7 +41,8 @@ above. These instructions cover Linux and macOS.
 
  * CMake 3.5 or newer and a C++14 compiler
  * Qt 6 or Qt 5 (Core, Concurrent and Widgets)
- * Optional, for the 3D Spectrum panel: Qt 6.7 or newer with Qt Shader Tools
+ * The optional 3D Spectrum panel requires Qt 6.7 or newer, Qt Shader Tools
+   (including the `qsb` shader compiler), and matching Qt GUI private headers.
  * FFTW 3.x, single precision (`fftw3f`)
  * [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) v1.3.0 or newer
  * pkg-config
@@ -54,9 +55,11 @@ Ubuntu or Debian:
 
 For Qt 5, use `qtbase5-dev` instead of `qt6-base-dev`.
 
-For the 3D Spectrum panel, also install `qt6-shadertools-dev` and
-`qt6-base-private-dev`; it needs Qt 6.7 or newer (Debian 13, Ubuntu 25.04 or
-later). With an older Qt, the build leaves the panel out.
+For **3D Spectrum** on Debian 13 or Ubuntu 25.04 or later, install these
+additional packages before running CMake. The Shader Tools package pulls in
+the shader compiler automatically.
+
+    sudo apt install qt6-shadertools-dev qt6-base-private-dev
 
 macOS with Homebrew:
 
@@ -76,6 +79,13 @@ macOS with MacPorts:
 
 With Homebrew, add `-DCMAKE_PREFIX_PATH="$(brew --prefix qt)"` to the first
 `cmake` command so CMake finds Homebrew's Qt.
+
+To verify 3D support, look for `3D spectrum panel: enabled` in the CMake
+configuration output. If you installed the 3D dependencies after an earlier
+build, reconfigure and do a clean rebuild to regenerate the Qt files.
+
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_3D_SPECTRUM=ON
+    cmake --build build --clean-first --parallel
 
 ### Run
 

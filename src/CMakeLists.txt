@@ -92,7 +92,7 @@ find_package(Threads REQUIRED)
 option(ENABLE_3D_SPECTRUM "Build the 3D spectrum panel when Qt supports it" ON)
 set(INSPECTRUM_3D_SPECTRUM OFF)
 if (ENABLE_3D_SPECTRUM AND Qt6_FOUND AND Qt6_VERSION VERSION_GREATER_EQUAL 6.7)
-    find_package(Qt6 COMPONENTS ShaderTools GuiPrivate Test)
+    find_package(Qt6 OPTIONAL_COMPONENTS ShaderTools GuiPrivate Test)
     if (Qt6ShaderTools_FOUND AND TARGET Qt6::GuiPrivate)
         set(INSPECTRUM_3D_SPECTRUM ON)
     endif()
@@ -423,7 +423,7 @@ if (INSPECTRUM_3D_SPECTRUM)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen" SKIP_RETURN_CODE 77)
 endif()
 
-if (INSPECTRUM_3D_SPECTRUM)
+if (INSPECTRUM_3D_SPECTRUM AND TARGET Qt6::Test)
     add_executable(spectrum3dpanel_test spectrum3dpanel_test.cpp spectrum3dpanel.cpp
         spectrum3doverlay.cpp spectrum3daxes.cpp spectrumannotations.cpp axisformat.cpp
         spectrum3dview.cpp spectrumsurfacerenderer.cpp spectrumcamera.cpp spectrumlayout.cpp spectrumgrid.cpp
