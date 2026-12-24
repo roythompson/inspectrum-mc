@@ -633,6 +633,10 @@ void PeriodogramPanel::showEvent(QShowEvent *event)
         setGeometry(placement);
     }
     QDockWidget::showEvent(event);
+    // Hidden frames were skipped. Start from the current position on reopening.
+    clearDensities();
+    samplingLabel->hide();
+    updateDensities();
 }
 
 void PeriodogramPanel::toggleFloatingMaximized()
@@ -807,11 +811,11 @@ void PeriodogramPanel::setLooping(bool looping)
 void PeriodogramPanel::advanceBy(double wallSeconds)
 {
     const quint64 before = clock.position();
-    clock.advance(wallSeconds);
+    const auto wraps = clock.advance(wallSeconds);
     updateTraces(true, wallSeconds);
     // Stopping at the end rebuilds the density as paused, so there is nothing to add.
-    if (densityShown() && clock.isPlaying())
-        addPlayedFFTs(before, clock.position(), wallSeconds);
+    if (isVisible() && densityShown() && clock.isPlaying())
+        addPlayedFFTs(before, clock.position(), wraps, wallSeconds);
     updateTimeLabel();
     if (!clock.isPlaying())
         play->setChecked(false);
@@ -851,8 +855,11 @@ quint64 PeriodogramPanel::displayedSample() const
 
 void PeriodogramPanel::updateTraces(bool accumulateMaxHold, double wallSeconds)
 {
-    const double maxHoldKept = densityShown() && wallSeconds > 0.0
-        ? std::exp2(-wallSeconds / persistenceHalfLife()) : 1.0;
+    double maxHoldKept = 1.0;
+    if (densityShown() && wallSeconds > 0.0) {
+        const double halfLife = persistenceHalfLife();
+        maxHoldKept = halfLife > 0.0 ? std::exp2(-wallSeconds / halfLife) : 0.0;
+    }
     if (!calculator || calculator->fftSize() != fftSize)
         calculator.reset(new PeriodogramCalculator(fftSize));
 
@@ -896,9 +903,15 @@ void PeriodogramPanel::updateTraces(bool accumulateMaxHold, double wallSeconds)
                     for (std::size_t bin = 0; bin < trace.power.size(); ++bin) {
                         float &held = trace.maxHold[bin];
                         const float power = trace.power[bin];
-                        if (held > power)
-                            held = power + static_cast<float>((held - power) * maxHoldKept);
-                        held = std::max(held, power);
+                        // Silence and missing FFTs are -infinity. Never interpolate
+                        // infinities. A permanent hold keeps its peak across gaps.
+                        if (!std::isfinite(held) || maxHoldKept == 0.0 || power >= held)
+                            held = power;
+                        else if (maxHoldKept < 1.0) {
+                            const float target = std::isfinite(power) ? power : float(plot->powerMin);
+                            if (target < held)
+                                held = target + static_cast<float>((held - target) * maxHoldKept);
+                        }
                     }
                 }
             }
@@ -950,6 +963,8 @@ void PeriodogramPanel::clearDensities()
 // while paused.
 void PeriodogramPanel::updateDensities()
 {
+    if (!isVisible())
+        return;
     const float lowDb = static_cast<float>(std::min(plot->powerMin, plot->powerMax - 1));
     const float highDb = static_cast<float>(plot->powerMax);
     for (std::size_t index = 0; index < densities.size(); ++index) {
@@ -998,7 +1013,7 @@ double PeriodogramPanel::persistenceHalfLife() const
         ? std::numeric_limits<double>::infinity() : persistenceSlider->value() / 10.0;
 }
 
-void PeriodogramPanel::addPlayedFFTs(quint64 fromSample, quint64 toSample, double wallSeconds)
+void PeriodogramPanel::addPlayedFFTs(quint64 fromSample, quint64 toSample, quint64 wraps, double wallSeconds)
 {
     const double halfLife = persistenceHalfLife();
     const std::size_t size = static_cast<std::size_t>(fftSize);
@@ -1014,10 +1029,8 @@ void PeriodogramPanel::addPlayedFFTs(quint64 fromSample, quint64 toSample, doubl
         densityReferences[trace.channel] =
             std::isinf(halfLife) ? 0.0 : fftsPerSecond * halfLife / std::log(2.0);
         const std::size_t count = source.count();
-        const std::size_t end = count >= size
-            ? std::min<std::size_t>(static_cast<std::size_t>(toSample), count - size + 1) : 0;
-        const auto frame = periodogramDensityStarts(static_cast<std::size_t>(fromSample), end,
-                                                    fftSize, densityBudget);
+        const auto frame = periodogramDensityStarts(fromSample, toSample, fftSize, densityBudget,
+                                                    count, wraps);
         addDensityFFTs(source, frame.starts, fftSize, source.realSignal() ? fftSize / 2 : 0,
                        density);
         sampling = std::max(sampling, frame.sampling);

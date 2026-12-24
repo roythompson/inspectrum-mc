@@ -25,6 +25,7 @@
 #include <functional>
 #include <string>
 #include <utility>
+#include <atomic>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -689,9 +690,89 @@ void test_max_hold_is_on_in_density_and_off_in_lines()
     require(backInDensity, "choosing Density again left Max hold off");
 }
 
+void test_max_hold_survives_missing_samples_and_recovers()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
+    panel.setFFTSize(64);
+    auto *slider = panel.findChild<QSlider *>("densityPersistenceSlider");
+    for (int persistence : {0, 5, slider->maximum()}) {
+        slider->setValue(persistence);
+        panel.setChannels({channel(std::make_shared<ToneSource>(1024, 125, 125, 1024), "short"),
+                           channel(std::make_shared<ToneSource>(4096, 125, 125, 4096), "long")}, 1024);
+        panel.playAction()->trigger();
+        const float peak = panel.traces()[0].maxHold[40];
+        panel.advanceBy(1.5);
+        const auto &gap = panel.traces()[0];
+        require(!std::isfinite(gap.power[40]) && !std::isnan(gap.maxHold[40]), "invalid hold during gap");
+        if (persistence == slider->maximum())
+            require(gap.maxHold[40] == peak, "Hold lost a peak during a gap");
+        if (persistence == 0)
+            require(gap.maxHold == gap.power, "zero persistence retained an old peak");
+        panel.seek(0);
+        panel.advanceBy(0.25);
+        const auto &live = panel.traces()[0];
+        require(std::isfinite(live.maxHold[40]) && live.maxHold[40] >= live.power[40],
+                "max hold did not recover when the signal returned");
+    }
+}
+
+void test_loop_density_counts_both_sides_and_whole_loops()
+{
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
+    panel.setFFTSize(64);
+    panel.setChannels({channel(std::make_shared<ToneSource>(1024, 125, 125, 1024), "A"),
+                       channel(std::make_shared<ToneSource>(550, 125, 125, 550), "B")}, 1024);
+    panel.findChild<QSlider *>("densityPersistenceSlider")->setValue(0);
+    panel.setLooping(true);
+    panel.seek(896);
+    panel.playAction()->trigger();
+    panel.advanceBy(0.25);
+    require(panel.density(0).total() == 4 && panel.density(1).total() == 2,
+            "a wrapped frame lost the tail or head of a channel");
+    panel.advanceBy(2.0);
+    require(panel.density(0).total() == 32 && panel.density(1).total() == 16,
+            "whole loops or partial final FFTs were counted incorrectly");
+    panel.advanceBy(600.0);
+    require(panel.density(0).total() == 8192, "loops did not share a single frame budget");
+}
+
+void test_hidden_panel_skips_density_and_keeps_playback()
+{
+    struct CountingSource : ToneSource {
+        CountingSource() : ToneSource(40000, 250, -250, 20000) {}
+        std::atomic<size_t> samples{0};
+        std::unique_ptr<std::complex<float>[]> getSamples(size_t start, size_t length) override
+        {
+            samples += length;
+            return ToneSource::getSamples(start, length);
+        }
+    };
+    auto source = std::make_shared<CountingSource>();
+    PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.setFFTSize(64);
+    panel.setChannels({channel(source, "A")}, 1000);
+    source->samples = 0;
+    panel.setHoverPosition(30000, 30, 0, QString(), true);
+    require(source->samples < 256 * 64 && panel.density(0).empty(), "hidden hover built a density");
+    panel.show();
+    require(panel.density(0).total() == 256, "showing the panel did not rebuild density");
+    panel.hide();
+    panel.playAction()->trigger();
+    source->samples = 0;
+    panel.advanceBy(1.0);
+    require(panel.position() == 1000 && source->samples < 16 * 64,
+            "hidden playback stopped or read density FFTs");
+    panel.show();
+    panel.advanceBy(0.5);
+    require(panel.density(0).total() == 8, "reopening playback retained stale density");
+}
+
 void test_lines_computes_no_density()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
                       1000.0);
@@ -709,6 +790,7 @@ void test_lines_computes_no_density()
 void test_playing_adds_every_fft_the_playhead_passed_to_the_faded_density()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
                       1000.0);
@@ -726,6 +808,7 @@ void test_playing_adds_every_fft_the_playhead_passed_to_the_faded_density()
 void test_persistence_sets_the_half_life()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
                       1000.0);
@@ -748,6 +831,7 @@ void test_persistence_sets_the_half_life()
 void test_at_zero_persistence_only_this_frame_is_shown()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(8000, 250.0, -250.0, 2000), "A")},
                       1000.0);
@@ -770,6 +854,7 @@ void test_at_zero_persistence_only_this_frame_is_shown()
 void test_turning_persistence_to_zero_before_a_frame_of_no_time_keeps_max_hold_a_number()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(8000, 250.0, -250.0, 2000), "A")},
                       1000.0);
@@ -789,6 +874,7 @@ void test_turning_persistence_to_zero_before_a_frame_of_no_time_keeps_max_hold_a
 void test_in_density_max_hold_falls_toward_the_live_spectrum()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(8000, 250.0, -250.0, 2000), "A")},
                       1000.0);
@@ -817,6 +903,7 @@ void test_in_density_max_hold_falls_toward_the_live_spectrum()
 void test_at_full_persistence_max_hold_and_the_density_hold()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(8000, 250.0, -250.0, 2000), "A")},
                       1000.0);
@@ -843,6 +930,7 @@ void test_at_full_persistence_max_hold_and_the_density_hold()
 void test_above_the_budget_playback_counts_a_spread_and_says_so()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(700000, 250.0, 250.0, 700000), "A")},
                       1000.0);
@@ -866,6 +954,7 @@ void test_above_the_budget_playback_counts_a_spread_and_says_so()
 void test_paused_density_is_rebuilt_from_256_ffts_around_the_shown_sample()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(40000, 250.0, -250.0, 20000), "A")},
                       1000.0);
@@ -886,6 +975,7 @@ void test_paused_density_is_rebuilt_from_256_ffts_around_the_shown_sample()
 void test_pausing_rebuilds_the_density_around_the_playhead()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(40000, 250.0, -250.0, 20000), "A")},
                       1000.0);
@@ -905,6 +995,7 @@ void test_pausing_rebuilds_the_density_around_the_playhead()
 void test_each_visible_channel_has_its_own_density_and_a_hidden_one_has_none()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(40000, 250.0, 250.0, 40000), "A"),
                        channel(std::make_shared<ToneSource>(40000, -125.0, -125.0, 40000, 0.0, true),
@@ -938,6 +1029,7 @@ void test_changing_a_setting_while_playing_empties_the_densities()
     };
     for (const auto &change : changes) {
         PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+        panel.show();
         panel.setFFTSize(64);
         panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A"),
                            channel(std::make_shared<ToneSource>(4000, -125.0, -125.0, 4000), "B")},
@@ -1059,6 +1151,7 @@ int densityRow(double powerDb)
 void test_a_real_signals_density_shows_its_positive_frequencies_paused_and_playing()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(40000, 125.0, 125.0, 40000, 0.0, true),
                                "A")},
@@ -1085,6 +1178,7 @@ void test_a_real_signals_density_shows_its_positive_frequencies_paused_and_playi
 void test_fading_follows_wall_time_not_recording_time()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(4000, 250.0, 250.0, 4000), "A")},
                       1000.0);
@@ -1103,6 +1197,7 @@ void test_fading_follows_wall_time_not_recording_time()
 void test_the_paused_density_is_centred_on_the_shown_sample()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setChannels({channel(std::make_shared<ToneSource>(40000, 250.0, -250.0, 10000), "A")},
                       1000.0);
@@ -1146,6 +1241,7 @@ private:
 void test_a_retune_in_absolute_frequency_starts_the_density_afresh()
 {
     PeriodogramPanel panel(QStringLiteral("Periodogram"), nullptr);
+    panel.show();
     panel.setFFTSize(64);
     panel.setAbsoluteFrequency(true);
     panel.setChannels({channel(std::make_shared<RetuningSource>(4000, 2000, 1.0e6, 2.0e6), "A")},
@@ -1240,6 +1336,9 @@ int main(int argc, char **argv)
         test_a_floating_panel_first_opens_over_the_middle_of_the_main_window();
         test_the_display_offers_lines_and_density_and_starts_on_density();
         test_max_hold_is_on_in_density_and_off_in_lines();
+        test_max_hold_survives_missing_samples_and_recovers();
+        test_loop_density_counts_both_sides_and_whole_loops();
+        test_hidden_panel_skips_density_and_keeps_playback();
         test_lines_computes_no_density();
         test_playing_adds_every_fft_the_playhead_passed_to_the_faded_density();
         test_persistence_sets_the_half_life();

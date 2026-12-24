@@ -158,7 +158,8 @@ SpectrumGrid buildSpectrumGrid(SampleSource<std::complex<float>> &source,
                                const SpectrumGridRequest &request,
                                const std::function<bool()> &cancelled)
 {
-    SpectrumGrid grid = gridShape(source.rate(), request, false);
+    SpectrumGrid grid = gridShape(request.sampleRate < 0.0 ? source.rate() : request.sampleRate, request,
+                                  false);
     if (grid.rows == 0)
         return grid;
 
@@ -185,7 +186,8 @@ SpectrumGrid buildSpectrumGridParallel(SampleSource<std::complex<float>> &source
                                        const std::function<bool()> &cancelled,
                                        SpectrumGridLines lines)
 {
-    SpectrumGrid grid = gridShape(source.rate(), request, lines == SpectrumGridLines::Every);
+    SpectrumGrid grid = gridShape(request.sampleRate < 0.0 ? source.rate() : request.sampleRate, request,
+                                  lines == SpectrumGridLines::Every);
     if (grid.rows == 0)
         return grid;
 

@@ -307,6 +307,19 @@ void Spectrum3DPanel::setVisibleRange(quint64 newFirstSample, quint64 newLastSam
     updateTimeScrollBar();
 }
 
+void Spectrum3DPanel::sampleRateChanged()
+{
+    // Cached offsets and the duration of a row depend on the source rate, even
+    // when the visible sample range and FFT size have not changed.
+    builtGrids.assign(channels.size(), SpectrumGrid());
+    builtRowsDone.assign(channels.size(), 0);
+    requestedChannels.clear();
+    progressTimer.stop();
+    waterfallRowsShown = false;
+    showPlayback(playhead, playbackRunning);
+    scheduleRebuild();
+}
+
 void Spectrum3DPanel::setFFTSize(int size)
 {
     if (size == fftSize)
@@ -530,6 +543,7 @@ void Spectrum3DPanel::requestFrame()
         base.fftSize = fftSize;
         base.realSignal = sources.back()->realSignal();
         requests.push_back(waterfallRequest(waterfall, step.buildFirst, step.buildEnd, base));
+        requests.back().sampleRate = sources.back()->rate();
     }
     const int threads = std::max(1, QThread::idealThreadCount() - 1);
     const auto latest = generation;
@@ -646,6 +660,7 @@ void Spectrum3DPanel::rebuild()
         request.lastSample = lastSample;
         request.fftSize = fftSize;
         request.realSignal = sources.back()->realSignal();
+        request.sampleRate = sources.back()->rate();
         requests.push_back(request);
     }
     // One core stays free for the interface and the spectrogram's own worker.
@@ -771,6 +786,10 @@ void Spectrum3DPanel::showOnSurfaces(std::vector<ShownSurface> next, bool keepHo
         else
             view->setGrid(static_cast<int>(index), grid.rows, grid.columns, grid.dB);
     }
+    // Annotation refresh also refreshes the readout. Drop the old cell before
+    // replacing the grids and remap any spectrogram hover below.
+    if (!keepHover || spectrogramHoverValid)
+        setReadout(false, -1, -1, -1);
     surfaces = std::move(next);
     updateColormap();
     updateAxes();
@@ -986,6 +1005,11 @@ void Spectrum3DPanel::showSpectrogramHover(int channel, quint64 sample, double f
 
 void Spectrum3DPanel::setReadout(bool valid, int surface, int row, int column)
 {
+    valid = valid && surface >= 0 && static_cast<size_t>(surface) < surfaces.size();
+    if (valid) {
+        const auto &grid = surfaces[static_cast<size_t>(surface)].grid;
+        valid = row >= 0 && row < grid.rows && column >= 0 && column < grid.columns;
+    }
     readoutSurface = valid ? surface : -1;
     readoutRow = valid ? row : -1;
     readoutColumn = valid ? column : -1;

@@ -1326,6 +1326,9 @@ void MainWindow::setSampleRate(QString rate)
 
     annotationTimeline->setSampleRate(sampleRate);
     periodogramPanel->setSampleRate(sampleRate);
+#ifdef INSPECTRUM_3D_SPECTRUM
+    spectrum3DPanel->sampleRateChanged();
+#endif
 
     // Save the sample rate in settings as we're likely to be opening the same file across multiple runs
     QSettings settings;

@@ -53,6 +53,7 @@ public:
 
 public slots:
     void setVisibleRange(quint64 firstSample, quint64 lastSample);
+    void sampleRateChanged();
     void setFFTSize(int size);
     void setPowerMin(int power);
     void setPowerMax(int power);

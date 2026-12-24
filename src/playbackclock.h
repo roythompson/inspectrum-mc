@@ -61,20 +61,23 @@ public:
             exactPosition = 0.0;
         playing = value && length > 0;
     }
-    void advance(double wallSeconds)
+    // Return the number of recording boundaries crossed while looping.
+    std::uint64_t advance(double wallSeconds)
     {
         if (!playing || !(sampleRate > 0.0))
-            return;
+            return 0;
         exactPosition += wallSeconds * sampleRate * speed;
         const double end = static_cast<double>(length);
         if (exactPosition < end)
-            return;
+            return 0;
         if (looping) {
+            const auto wraps = static_cast<std::uint64_t>(exactPosition / end);
             exactPosition = std::fmod(exactPosition, end);
-        } else {
-            exactPosition = static_cast<double>(lastSample());
-            playing = false;
+            return wraps;
         }
+        exactPosition = static_cast<double>(lastSample());
+        playing = false;
+        return 0;
     }
 
 private:

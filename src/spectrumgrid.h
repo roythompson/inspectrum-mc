@@ -22,6 +22,8 @@ struct SpectrumGridRequest
     int maxRows = 512;
     int maxColumns = 1024;
     int lineBudget = 8192;
+    // The panel snapshots the rate before dispatch so workers never race a rate edit.
+    double sampleRate = -1.0;
 };
 
 // Power in dB over a sample range: row 0 is the earliest, column 0 the lowest

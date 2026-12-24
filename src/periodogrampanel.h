@@ -188,7 +188,7 @@ private:
     void clearDensities();
     void updateDensities();
     void rebuildDensities();
-    void addPlayedFFTs(quint64 fromSample, quint64 toSample, double wallSeconds);
+    void addPlayedFFTs(quint64 fromSample, quint64 toSample, quint64 wraps, double wallSeconds);
     void resetMaxHold();
     void updateTimeLabel();
 };

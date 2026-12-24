@@ -10,6 +10,7 @@
 #include <QImage>
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 // How often each power has been seen in each frequency bin, fading with time, as fosphor draws.
@@ -62,4 +63,6 @@ struct PeriodogramDensityStarts
 };
 
 PeriodogramDensityStarts periodogramDensityStarts(std::size_t fromSample, std::size_t toSample,
-                                                  int fftSize, std::size_t budget);
+                                                  int fftSize, std::size_t budget,
+                                                  std::size_t sampleCount = std::numeric_limits<std::size_t>::max(),
+                                                  std::size_t wraps = 0);

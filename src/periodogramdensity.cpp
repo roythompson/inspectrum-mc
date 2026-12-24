@@ -92,20 +92,29 @@ QImage PeriodogramDensity::image(const QColor &tint, double referenceHits) const
 }
 
 PeriodogramDensityStarts periodogramDensityStarts(std::size_t fromSample, std::size_t toSample,
-                                                  int fftSize, std::size_t budget)
+                                                  int fftSize, std::size_t budget,
+                                                  std::size_t sampleCount, std::size_t wraps)
 {
     PeriodogramDensityStarts frame;
     if (fftSize < 1 || budget == 0)
         return frame;
     const std::size_t size = static_cast<std::size_t>(fftSize);
-    const std::size_t first = (fromSample + size - 1) / size;
-    const std::size_t end = (toSample + size - 1) / size;
+    // Count complete FFTs, not samples, across the tail, whole loops and head.
+    // This restarts alignment at zero and shares one sampling budget across wraps.
+    const std::size_t perLoop = sampleCount / size;
+    if (!perLoop)
+        return frame;
+    const auto nextFFT = [=](std::size_t sample) {
+        return std::min(perLoop, sample / size + (sample % size != 0));
+    };
+    const std::size_t first = nextFFT(fromSample);
+    const std::size_t end = wraps * perLoop + nextFFT(toSample);
     frame.passed = end > first ? end - first : 0;
     const std::size_t counted = std::min(frame.passed, budget);
     frame.sampling = (frame.passed + budget - 1) / budget;
     frame.sampling = std::max<std::size_t>(1, frame.sampling);
     frame.starts.reserve(counted);
     for (std::size_t index = 0; index < counted; ++index)
-        frame.starts.push_back((first + index * frame.passed / counted) * size);
+        frame.starts.push_back(((first + index * frame.passed / counted) % perLoop) * size);
     return frame;
 }

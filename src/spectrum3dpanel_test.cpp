@@ -440,6 +440,21 @@ void test_spectrogram_hover_ending_clears_the_marker()
             "the marker or readout stayed after the spectrogram hover ended");
 }
 
+void test_shrinking_the_grid_drops_the_old_hover_cell()
+{
+    Fixture fixture;
+    auto *label = hoverLabelOnceBuilt(fixture);
+    fixture.panel->showSpectrogramHover(0, 95000, 400.0, true);
+    require(label->text() != "—", "the original cell was not hovered");
+    fixture.panel->setVisibleRange(0, 10000);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "the small grid never arrived");
+    auto *view = fixture.panel->findChild<Spectrum3DView *>();
+    require(label->text() == "—" && !view->axesScene().hasMarker, "the old cell survived a zoom");
+    fixture.panel->setVisibleRange(0, 100000);
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "the large grid never returned");
+    require(label->text() != "—" && view->axesScene().hasMarker, "the hover was not remapped");
+}
+
 void test_readout_follows_the_spectrogram_point_into_a_new_grid()
 {
     Fixture fixture;
@@ -606,6 +621,7 @@ class ToneFromSource : public SampleSource<std::complex<float>>
 {
 public:
     double centreHz = 0.0;
+    double rateHz = 1000.0;
     double centerFrequencyAt(size_t) override { return centreHz; }
     ToneFromSource(size_t length, size_t loudFrom) : length(length), loudFrom(loudFrom) {}
     std::atomic<size_t> samplesRead{0};
@@ -629,7 +645,7 @@ public:
         return samples;
     }
     size_t count() override { return length; }
-    double rate() override { return 1000.0; }
+    double rate() override { return rateHz; }
     float relativeBandwidth() override { return 1.0f; }
 
 private:
@@ -737,6 +753,22 @@ void test_the_layout_control_offers_four_layouts_and_starts_single()
                 && layouts->itemText(3) == "Overlay",
             "the Layout control did not offer Single, Side by side, Stacked and Overlay");
     require(layouts->currentIndex() == 0 && fixture.view->surfaceCount() == 1, "the panel did not start in Single");
+}
+
+void test_rate_change_refreshes_paused_and_playing_axes()
+{
+    PlaybackFixture fixture;
+    fixture.source->rateHz = 2000.0;
+    fixture.panel->sampleRateChanged();
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "paused rate change never finished");
+    require(fixture.axes().highHz == 1000.0 && near(fixture.axes().lastSeconds, 50.0, 0.001),
+            "paused axes used the cached rate");
+    fixture.play(400000);
+    fixture.source->rateHz = 4000.0;
+    fixture.panel->sampleRateChanged();
+    require(waitFor([&] { return !fixture.panel->isBuilding(); }), "playing rate change never finished");
+    require(fixture.axes().highHz == 2000.0 && near(fixture.axes().lastSeconds, 100.0, 0.2),
+            "the waterfall reused rows from the previous rate");
 }
 
 void test_overlay_aligns_channels_by_frequency()
@@ -1977,6 +2009,7 @@ int main(int argc, char **argv)
         test_spectrogram_hover_on_another_channel_marks_nothing();
         test_spectrogram_hover_outside_the_window_marks_nothing();
         test_spectrogram_hover_ending_clears_the_marker();
+        test_shrinking_the_grid_drops_the_old_hover_cell();
         test_readout_follows_the_spectrogram_point_into_a_new_grid();
         test_refined_heights_move_the_marker();
         test_switching_to_stacked_lowers_the_camera_and_back_restores_it();
@@ -1987,6 +2020,7 @@ int main(int argc, char **argv)
         test_hovering_a_side_by_side_surface_names_it();
         test_single_hovers_and_draws_only_the_first_surface();
         test_the_layout_control_offers_four_layouts_and_starts_single();
+        test_rate_change_refreshes_paused_and_playing_axes();
         test_overlay_aligns_channels_by_frequency();
         test_side_by_side_shows_every_channel_the_spectrogram_shows_in_order();
         test_hiding_a_channel_rebuilds_nothing_for_the_others();
