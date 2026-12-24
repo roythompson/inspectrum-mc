@@ -20,6 +20,7 @@ class PacketFilterBar;
 class QEvent;
 class QPoint;
 class QPushButton;
+class QToolButton;
 class QSplitter;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -67,6 +68,7 @@ public:
                        std::vector<AnnotationTimelineMagnitude> magnitudes);
     void setVisibleRange(quint64 sampleStart, quint64 sampleEnd);
     bool hasActiveFilters() const;
+    int hiddenFilterHeight() const;
     std::vector<QSet<int>> visibleAnnotationIndices() const;
 
 public slots:
@@ -102,6 +104,8 @@ protected:
 private:
     AnnotationTimelineOverview *overview;
     PacketFilterBar *packetFilters;
+    QToolButton *filterToggle;
+    void updateFilterToggle();
     QPushButton *nextAnnotationButton;
     QPushButton *clearFiltersButton;
     QWidget *dockResizeHandle;

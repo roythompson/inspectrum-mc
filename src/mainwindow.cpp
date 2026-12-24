@@ -418,7 +418,7 @@ void MainWindow::applyInitialDockSizes()
                 Qt::Horizontal);
     const int availableHeight = std::max(210, height() - 80);
     resizeDocks({annotationTimeline},
-                {std::min(preferredAnnotationDockHeight, availableHeight)},
+                {std::min(preferredAnnotationDockHeight - annotationTimeline->hiddenFilterHeight(), availableHeight)},
                 Qt::Vertical);
 }
 
@@ -614,7 +614,7 @@ void MainWindow::updateAnnotationTimeline(
     QTimer::singleShot(0, this, [this]() {
         const int availableHeight = std::max(210, height() - 80);
         resizeDocks({annotationTimeline},
-                    {std::min(preferredAnnotationDockHeight, availableHeight)},
+                    {std::min(preferredAnnotationDockHeight - annotationTimeline->hiddenFilterHeight(), availableHeight)},
                     Qt::Vertical);
     });
 

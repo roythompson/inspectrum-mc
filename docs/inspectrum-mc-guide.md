@@ -207,7 +207,7 @@ at the bottom of the main window and has two parts: a timeline overview
 and a detail table. Drag the splitter between them to resize, or drag the
 panel's top edge to resize the whole panel. The panel opens with every file.
 When the open files have no annotations, it shows only the overview, without
-the table or the **Clear filters** and **Next annotation** buttons.
+the table or the **Clear filters** and **Next** buttons.
 
 ### Timeline overview
 
@@ -254,7 +254,7 @@ The table lists annotations in time order, with these columns: Time, UTC Time,
   row. The matching row is selected and the spectrogram centers on the
   annotation's time, channel and frequency without changing the zoom. A hidden
   channel is shown automatically.
-- **Next annotation** jumps to the next annotation after the selected one when
+- **Next** jumps to the next annotation after the selected one when
   that annotation is in view. Otherwise it starts after the center of the view.
   It wraps around at the end.
 
@@ -262,22 +262,28 @@ The table lists annotations in time order, with these columns: Time, UTC Time,
 
 For packet collections, select the file's extension namespace when prompted
 (`gungnir` for the host capture tools). The toolbar appears above the timeline.
+Select **Filters** in the upper left corner of the timeline ruler to hide
+or show the entire toolbar. Hiding it gives the space back to the main
+plot when docked. The app remembers this preference and keeps filters active.
+The number beside **Filters** shows the active filter count. Use **×** to
+clear filters or **▶** to jump to the next annotation even while collapsed.
+Address searches wrap onto a second row in narrow windows.
 
 - Each distinct protocol and optional subprotocol in the metadata gets a
   checkbox. Select any combination. **Other** covers unclassified annotations
   in a mixed recording. Scroll horizontally for more choices.
-- **All RF channels** lists the radio protocol and channel number. Wi-Fi 6
+- **RF channel** lists the radio protocol and channel number. Wi-Fi 6
   and BLE 6 are separate choices. The table's Channel column still names
   the receiver stream.
 - Type part of an ID to search without regard to case, or select an exact ID
   from a dropdown. Counts show distinct start samples for that ID across
   the recording, so identical copies on paired antennas count once.
-- **Advertiser addresses** includes requests addressed to the advertiser.
-  **Access addresses** identifies a connection shared by both endpoints.
+- **Advertiser** includes requests addressed to the advertiser.
+  **Link AA** identifies a connection shared by both endpoints.
   A short 802.15.4 address may be reused on a different network.
 
 These filters combine with the right-click filters and update the table,
-timeline, 2D and 3D plots and **Next annotation**. **Clear filters** resets
+timeline, 2D and 3D plots and **Next**. **Clear filters** resets
 both sets. The toolbar reads top-level annotation fields in the selected
 namespace. For example, `gungnir:protocol` set to `BLE` and
 `gungnir:subprotocol` set to `Advertising` produce **BLE Advertising**.
@@ -293,7 +299,7 @@ Right-click a marker or any cell in a table row:
 - **Add filter (hide matches)** hides annotations with that value.
 
 Filters on different columns combine. They apply to the overview, the table and
-**Next annotation**. **Clear filters** above the overview removes them all.
+**Next**. **Clear filters** above the overview removes them all.
 
 ## The Metadata panel
 

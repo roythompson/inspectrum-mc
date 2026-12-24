@@ -17,6 +17,9 @@
 #include <QSignalBlocker>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QGridLayout>
+#include <QSettings>
+#include <QToolButton>
 #include <QContextMenuEvent>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -945,6 +948,12 @@ class PacketFilterBar : public QWidget
         bool exact = false;
     };
     std::vector<Field> fields;
+    QGridLayout *grid;
+    bool available = false;
+    bool expanded = true;
+    QWidget *addresses;
+    bool declared = false;
+    bool wrapped = true;
     QScrollArea *protocolArea;
     QHBoxLayout *protocolRow;
     QMap<QString, QCheckBox *> protocols;
@@ -985,38 +994,88 @@ class PacketFilterBar : public QWidget
                 filtersChanged();
             });
         }
-        const bool declared = present.size() > 1 || (!present.empty() && !present.contains(QString()));
+        declared = present.size() > 1 || (!present.empty() && !present.contains(QString()));
+        updateControls();
+    }
+
+    void updateControls()
+    {
         protocolArea->setVisible(declared);
-        bool hasFields = false;
-        for (const auto &field : fields)
-            hasFields |= field.box->count() > 1;
-        setVisible(declared || hasFields);
+        auto channel = fields.front().box;
+        const bool hasChannel = channel->count() > 1;
+        channel->setVisible(hasChannel);
+        const bool hasIds = std::any_of(fields.begin() + 1, fields.end(),
+            [](const Field &field) { return field.box->count() > 1; });
+        addresses->setVisible(hasIds);
+        available = declared || hasChannel || hasIds;
+        setVisible(expanded && available);
+        arrange();
+    }
+
+    void arrange()
+    {
+        // Keep the RF and protocol controls beside navigation. Let the four
+        // searches use the full next row when they would crowd out the labels.
+        const int protocolWidth = std::min(480, protocolRow->minimumSize().width());
+        const int inputs = std::count_if(fields.begin() + 1, fields.end(),
+            [](const Field &field) { return field.box->count() > 1; });
+        const int needed = 20 + (declared ? protocolWidth : 0)
+            + (fields.front().box->isHidden() ? 0 : 140) + inputs * 92;
+        const bool wrap = width() < needed;
+        if (wrap != wrapped) {
+            grid->removeWidget(addresses);
+            if (wrap)
+                grid->addWidget(addresses, 1, 0, 1, 3);
+            else
+                grid->addWidget(addresses, 0, 2);
+            wrapped = wrap;
+            updateGeometry();
+        }
+        const bool inlineIds = !wrapped && !addresses->isHidden();
+        grid->setColumnStretch(0, 1);
+        grid->setColumnStretch(2, inlineIds ? 1 : 0);
+        protocolArea->setMaximumWidth(inlineIds ? protocolWidth : QWIDGETSIZE_MAX);
+    }
+
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QWidget::resizeEvent(event);
+        arrange();
     }
 
 public:
     PacketFilterBar(QWidget *parent, std::function<void()> changed)
         : QWidget(parent), filtersChanged(changed)
     {
-        auto rows = new QVBoxLayout(this);
-        rows->setContentsMargins(0, 0, 0, 0);
-        auto top = new QHBoxLayout;
-        auto ids = new QHBoxLayout;
-        rows->addLayout(top);
-        rows->addLayout(ids);
+        grid = new QGridLayout(this);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(3);
+        addresses = new QWidget(this);
+        addresses->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto ids = new QHBoxLayout(addresses);
+        ids->setContentsMargins(0, 0, 0, 0);
+        ids->setSpacing(3);
+        grid->addWidget(addresses, 1, 0, 1, 3);
         // An arbitrary number of protocols must not force the dock wider.
         protocolArea = new QScrollArea(this);
+        protocolArea->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         protocolArea->setFrameShape(QFrame::NoFrame);
         protocolArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         protocolArea->setWidgetResizable(true);
         auto strip = new QWidget;
         protocolRow = new QHBoxLayout(strip);
+        protocolRow->setSpacing(4);
         protocolRow->setContentsMargins(0, 0, 0, 0);
         protocolRow->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         protocolRow->setSizeConstraint(QLayout::SetMinimumSize);
         protocolArea->setWidget(strip);
-        protocolArea->setFixedHeight(QCheckBox("X").sizeHint().height()
-                                     + protocolArea->horizontalScrollBar()->sizeHint().height());
-        top->addWidget(protocolArea, 1);
+        const int height = QCheckBox("X").sizeHint().height();
+        protocolArea->setFixedHeight(height);
+        auto bar = protocolArea->horizontalScrollBar();
+        connect(bar, &QScrollBar::rangeChanged, this, [this, height, bar](int lo, int hi) {
+            protocolArea->setFixedHeight(height + (hi > lo ? bar->sizeHint().height() : 0));
+        });
+        grid->addWidget(protocolArea, 0, 0);
         debounce.setSingleShot(true);
         debounce.setInterval(180);
         connect(&debounce, &QTimer::timeout, this, changed);
@@ -1024,7 +1083,8 @@ public:
             auto box = new QComboBox(this);
             box->setObjectName(id);
             box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-            box->setMinimumContentsLength(search ? 8 : 18);
+            box->setMinimumContentsLength(search ? 10 : 12);
+            box->setMinimumWidth(search ? 60 : 100);
             box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             box->setToolTip(tr("Counts are distinct packet start times across all streams, before filtering."));
             if (search) {
@@ -1035,7 +1095,8 @@ public:
                 box->lineEdit()->setPlaceholderText(title);
                 ids->addWidget(box);
             } else {
-                top->addWidget(box);
+                box->setMaximumWidth(125);
+                grid->addWidget(box, 0, 1);
             }
             box->addItem(title, QString());
             fields.push_back({member, box, {}, false});
@@ -1065,12 +1126,20 @@ public:
                 box->setCompleter(completer);
             }
         };
-        add(tr("All RF channels"), "packetChannel", &Entry::rfChannel, false);
-        add(tr("All transmitters"), "packetTx", &Entry::transmitterId, true);
-        add(tr("All receivers"), "packetRx", &Entry::receiverId, true);
-        add(tr("Advertiser addresses"), "packetAdvertiser", &Entry::advertiser, true);
-        add(tr("Access addresses"), "packetAA", &Entry::accessAddress, true);
+        add(tr("RF channel"), "packetChannel", &Entry::rfChannel, false);
+        add(tr("TX ID"), "packetTx", &Entry::transmitterId, true);
+        add(tr("RX ID"), "packetRx", &Entry::receiverId, true);
+        add(tr("Advertiser"), "packetAdvertiser", &Entry::advertiser, true);
+        add(tr("Link AA"), "packetAA", &Entry::accessAddress, true);
         hide();
+    }
+
+    bool hasControls() const { return available; }
+
+    void setExpanded(bool show)
+    {
+        expanded = show;
+        setVisible(expanded && available);
     }
 
     void populate(const std::vector<Entry> &entries, bool keepFilters = false)
@@ -1192,29 +1261,59 @@ AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
 
     packetFilters = new PacketFilterBar(contents, [this] { rebuildFilteredAnnotations(false); });
     layout->addWidget(packetFilters);
-    auto navigationLayout = new QHBoxLayout();
-    navigationLayout->setContentsMargins(0, 0, 0, 0);
-    clearFiltersButton = new QPushButton(tr("Clear filters"), contents);
-    clearFiltersButton->setObjectName(QStringLiteral("clearAnnotationFiltersButton"));
-    clearFiltersButton->setToolTip(tr(
-        "Reset packet filters and timeline context menu filters."));
-    clearFiltersButton->setEnabled(false);
-    connect(clearFiltersButton, &QPushButton::clicked,
-            this, &AnnotationTimeline::clearAnnotationFilters);
-    navigationLayout->addWidget(clearFiltersButton);
-    navigationLayout->addStretch(1);
-    nextAnnotationButton = new QPushButton(tr("Next annotation"), contents);
-    nextAnnotationButton->setObjectName(QStringLiteral("nextAnnotationButton"));
-    nextAnnotationButton->setToolTip(tr(
-        "Jump to the first annotation after the center of the current view; "
-        "wrap to the beginning after the final annotation."));
-    connect(nextAnnotationButton, &QPushButton::clicked,
-            this, &AnnotationTimeline::activateNextAnnotation);
-    navigationLayout->addWidget(nextAnnotationButton);
-    layout->addLayout(navigationLayout);
-
     overview = new AnnotationTimelineOverview(contents);
     overview->setObjectName(QStringLiteral("annotationTimelineOverview"));
+
+    // Keep navigation in the ruler's unused corner. Collapsing the filters
+    // then removes the entire toolbar, even at single-row widths.
+    auto controls = new QWidget(overview);
+    controls->setGeometry(0, 0, TimelineLabelWidth - 3, TimelineRulerHeight);
+    controls->setStyleSheet(QStringLiteral(
+        "QToolButton, QPushButton { background: #30343b; color: white; border: 0; border-radius: 3px; }"
+        "QToolButton:hover, QPushButton:hover { background: #485564; }"
+        "QPushButton:disabled { color: #90959c; }"));
+    auto buttons = new QHBoxLayout(controls);
+    buttons->setContentsMargins(1, 1, 1, 1);
+    buttons->setSpacing(2);
+    filterToggle = new QToolButton(controls);
+    filterToggle->setObjectName("toggleAnnotationFilters");
+    filterToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    filterToggle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    filterToggle->setCheckable(true);
+    filterToggle->setChecked(QSettings().value("AnnotationFiltersExpanded", true).toBool());
+    packetFilters->setExpanded(filterToggle->isChecked());
+    buttons->addWidget(filterToggle, 1);
+    clearFiltersButton = new QPushButton(QStringLiteral("×"), controls);
+    clearFiltersButton->setObjectName(QStringLiteral("clearAnnotationFiltersButton"));
+    clearFiltersButton->setAccessibleName(tr("Clear filters"));
+    clearFiltersButton->setToolTip(tr("Clear filters"));
+    connect(clearFiltersButton, &QPushButton::clicked, this, &AnnotationTimeline::clearAnnotationFilters);
+    nextAnnotationButton = new QPushButton(QStringLiteral("▶"), controls);
+    nextAnnotationButton->setObjectName(QStringLiteral("nextAnnotationButton"));
+    nextAnnotationButton->setAccessibleName(tr("Next annotation"));
+    nextAnnotationButton->setToolTip(tr("Next annotation"));
+    connect(nextAnnotationButton, &QPushButton::clicked, this, &AnnotationTimeline::activateNextAnnotation);
+    for (auto button : {clearFiltersButton, nextAnnotationButton}) {
+        button->setFixedSize(24, TimelineRulerHeight - 2);
+        buttons->addWidget(button);
+    }
+    connect(filterToggle, &QToolButton::toggled, this, [this](bool expanded) {
+        QSettings().setValue("AnnotationFiltersExpanded", expanded);
+        const int previousHeight = height();
+        const int barHeight = packetFilters->height() + widget()->layout()->spacing();
+        packetFilters->setExpanded(expanded);
+        updateFilterToggle();
+        if (!isVisible() || !packetFilters->hasControls())
+            return;
+        widget()->layout()->activate();
+        const int delta = expanded ? packetFilters->sizeHint().height() + widget()->layout()->spacing()
+                                   : -barHeight;
+        if (!isFloating()) {
+            if (auto owner = qobject_cast<QMainWindow *>(window()))
+                owner->resizeDocks({this}, {std::max(1, previousHeight + delta)}, Qt::Vertical);
+        }
+    });
+
     overview->activated = [this](int index) { activateEntry(index); };
     overview->timeActivated = [this](quint64 sample) { emit timeActivated(sample); };
     overview->rangeActivated = [this](quint64 start, quint64 end, int anchor) {
@@ -1300,6 +1399,23 @@ AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
     contents->setLayout(layout);
     setWidget(contents);
     setAnnotations({}, 0.0, 0);
+}
+
+int AnnotationTimeline::hiddenFilterHeight() const
+{
+    if (filterToggle->isChecked() || !packetFilters->hasControls())
+        return 0;
+    return packetFilters->sizeHint().height() + widget()->layout()->spacing();
+}
+
+void AnnotationTimeline::updateFilterToggle()
+{
+    filterToggle->setVisible(packetFilters->hasControls());
+    filterToggle->setArrowType(filterToggle->isChecked() ? Qt::DownArrow : Qt::RightArrow);
+    filterToggle->setToolTip(filterToggle->isChecked() ? tr("Hide filters without clearing them")
+                                                       : tr("Show filters"));
+    const int count = activeFilterCount();
+    filterToggle->setText(count ? tr("Filters (%1)").arg(count) : tr("Filters"));
 }
 
 bool AnnotationTimeline::event(QEvent *event)
@@ -1615,8 +1731,7 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
 
     const int filterCount = activeFilterCount();
     clearFiltersButton->setEnabled(filterCount > 0);
-    clearFiltersButton->setText(filterCount > 0
-        ? tr("Clear filters (%1)").arg(filterCount) : tr("Clear filters"));
+    updateFilterToggle();
     nextAnnotationButton->setEnabled(!entries.empty());
     rebuildTable();
     if (resetOverview) {
