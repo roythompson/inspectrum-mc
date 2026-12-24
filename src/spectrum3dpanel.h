@@ -66,7 +66,7 @@ public slots:
     void setLooping(bool looping);
     // Marks the spectrogram's hovered point on the surface when it lies on the grid shown.
     void showSpectrogramHover(int channel, quint64 sample, double frequencyOffsetHz, bool valid);
-    // The spectrogram's channel checkboxes: Side by side and Stacked show the channels ticked there.
+    // The spectrogram's channel checkboxes: All multi-channel layouts show the channels ticked there.
     void setChannelVisible(int channel, bool visible);
     // As the 2D spectrogram's: the annotations checkbox, the timeline's filter (indices per channel),
     // and a change to the annotations themselves.

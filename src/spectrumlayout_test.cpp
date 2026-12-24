@@ -24,6 +24,20 @@ bool near(float value, float expected)
     return std::abs(value - expected) < 1e-5f;
 }
 
+void test_overlay_keeps_one_frequency_scale_across_partial_overlaps_and_gaps()
+{
+    std::vector<SurfacePlacement> placements;
+    const auto bands = placeOverlay({{100, 120}, {20, 40}, {10, 30}, {40, 50}}, 0.3f, placements);
+    require(bands.size() == 2 && bands[0].range.lowHz == 10 && bands[0].range.highHz == 50,
+            "touching and overlapping channels did not share one band");
+    const auto &high = placements[0];
+    require(near(placements[2].boxMin.x(), 0) && near(high.boxMax.x(), 1)
+                && high.boxMin.x() > placements[3].boxMax.x(), "missing gap or reversed bands");
+    require(near(placements[2].boxMax.x(), 1 - high.boxMin.x()), "equal bandwidths had different widths");
+    require(near(placements[2].model.map(QVector3D(0.75f, 0, 0)).x(),
+                 placements[1].model.map(QVector3D(0.25f, 0, 0)).x()), "25 Hz did not line up");
+}
+
 void test_single_places_one_unit_surface_whatever_the_count()
 {
     const auto placements = surfacePlacements(SpectrumLayout::Single, 3, 0.3f);
@@ -188,6 +202,7 @@ void test_one_surface_in_any_layout_draws_as_single()
 int main()
 {
     try {
+        test_overlay_keeps_one_frequency_scale_across_partial_overlaps_and_gaps();
         test_single_places_one_unit_surface_whatever_the_count();
         test_side_by_side_splits_the_width_with_gaps();
         test_stacked_puts_the_first_channel_on_top_with_room_for_peaks();

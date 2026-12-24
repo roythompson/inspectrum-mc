@@ -605,6 +605,8 @@ void test_single_hovers_and_draws_only_the_first_surface()
 class ToneFromSource : public SampleSource<std::complex<float>>
 {
 public:
+    double centreHz = 0.0;
+    double centerFrequencyAt(size_t) override { return centreHz; }
     ToneFromSource(size_t length, size_t loudFrom) : length(length), loudFrom(loudFrom) {}
     std::atomic<size_t> samplesRead{0};
     std::atomic<bool> failing{false};
@@ -701,7 +703,7 @@ struct ThreeChannelFixture
         require(waitFor([&] { return !panel->isBuilding(); }) && settle(300), "the surfaces never finished");
     }
 
-    // 0 Single, 1 Side by side, 2 Stacked.
+    // 0 Single, 1 Side by side, 2 Stacked, 3 Overlay.
     void choose(int layout)
     {
         require(layoutBox() != nullptr, "the panel has no Layout control");
@@ -724,16 +726,42 @@ struct ThreeChannelFixture
     }
 };
 
-void test_the_layout_control_offers_three_layouts_and_starts_single()
+void test_the_layout_control_offers_four_layouts_and_starts_single()
 {
     ThreeChannelFixture fixture;
 
     QComboBox *layouts = fixture.layoutBox();
 
-    require(layouts && layouts->count() == 3 && layouts->itemText(0) == "Single"
-                && layouts->itemText(1) == "Side by side" && layouts->itemText(2) == "Stacked",
-            "the Layout control did not offer Single, Side by side and Stacked");
+    require(layouts && layouts->count() == 4 && layouts->itemText(0) == "Single"
+                && layouts->itemText(1) == "Side by side" && layouts->itemText(2) == "Stacked"
+                && layouts->itemText(3) == "Overlay",
+            "the Layout control did not offer Single, Side by side, Stacked and Overlay");
     require(layouts->currentIndex() == 0 && fixture.view->surfaceCount() == 1, "the panel did not start in Single");
+}
+
+void test_overlay_aligns_channels_by_frequency()
+{
+    ThreeChannelFixture fixture;
+    fixture.sources[0]->centreHz = 2400e6;
+    fixture.sources[1]->centreHz = 900e6;
+    fixture.sources[2]->centreHz = 900e6;
+    fixture.panel->setAbsoluteFrequency(true);
+    fixture.choose(3);
+    const auto *view = fixture.view;
+    require(view->surfaceCount() == 3 && fixture.labels() == QStringList({"A", "B", "C"}),
+            "Overlay lost channel identity");
+    require(view->placement(1).model == view->placement(2).model
+                && view->placement(1).boxMax.x() < view->placement(0).boxMin.x(),
+            "Overlay did not group the low channels to the left of the high channel");
+    fixture.panel->showSpectrogramHover(1, 50000, 0.0, true);
+    require(view->axesScene(1).hasMarker && !view->axesScene(2).hasMarker,
+            "the hover marker moved to a different channel in the same band");
+    fixture.panel->setAbsoluteFrequency(false);
+    require(view->placement(0).model.isIdentity() && view->placement(1).model.isIdentity(),
+            "relative frequencies did not align on the full width");
+    fixture.panel->setAbsoluteFrequency(true);
+    fixture.panel->setFrequencyOverride(100e6, true);
+    require(view->placement(0).model == view->placement(1).model, "tuning did not update Overlay");
 }
 
 void test_side_by_side_shows_every_channel_the_spectrogram_shows_in_order()
@@ -1958,7 +1986,8 @@ int main(int argc, char **argv)
         test_a_marker_on_one_surface_is_not_drawn_on_another();
         test_hovering_a_side_by_side_surface_names_it();
         test_single_hovers_and_draws_only_the_first_surface();
-        test_the_layout_control_offers_three_layouts_and_starts_single();
+        test_the_layout_control_offers_four_layouts_and_starts_single();
+        test_overlay_aligns_channels_by_frequency();
         test_side_by_side_shows_every_channel_the_spectrogram_shows_in_order();
         test_hiding_a_channel_rebuilds_nothing_for_the_others();
         test_stacked_cells_equal_single_builds_per_channel();

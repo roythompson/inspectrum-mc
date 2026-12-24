@@ -36,11 +36,66 @@ std::vector<SurfacePlacement> surfacePlacements(SpectrumLayout layout, int count
     return placements;
 }
 
+std::vector<OverlayBand> placeOverlay(const std::vector<FrequencyRange> &ranges, float heightScale,
+                                      std::vector<SurfacePlacement> &placements)
+{
+    placements.resize(ranges.size());
+    std::vector<size_t> order;
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        const auto &range = ranges[i];
+        if (std::isfinite(range.highHz - range.lowHz) && range.highHz > range.lowHz)
+            order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return ranges[a].lowHz < ranges[b].lowHz;
+    });
+
+    // Grid ranges already include the entire last bin, so adjacent bands touch.
+    std::vector<OverlayBand> bands;
+    for (size_t i : order) {
+        if (bands.empty() || ranges[i].lowHz > bands.back().range.highHz)
+            bands.push_back({ranges[i], {}, {}});
+        auto &band = bands.back();
+        band.range.highHz = std::max(band.range.highHz, ranges[i].highHz);
+        band.surfaces.push_back(i);
+    }
+    if (bands.empty())
+        return bands;
+
+    double totalHz = 0.0;
+    for (const auto &band : bands)
+        totalHz += band.range.highHz - band.range.lowHz;
+    // Compress unobserved spans, keeping the same scale across all measured bands.
+    const double gap = std::min(0.035, 0.25 / bands.size());
+    const double scale = (1.0 - gap * (bands.size() - 1)) / totalHz;
+    double left = 0.0;
+    for (auto &band : bands) {
+        const double width = (band.range.highHz - band.range.lowHz) * scale;
+        band.model.translate(left, 0, 0);
+        band.model.scale(width, 1, 1);
+        for (size_t i : band.surfaces) {
+            const double x = left + (ranges[i].lowHz - band.range.lowHz) * scale;
+            const double span = (ranges[i].highHz - ranges[i].lowHz) * scale;
+            SurfacePlacement placement;
+            placement.model.translate(x, 0, 0);
+            placement.model.scale(span, 1, 1);
+            placement.boxMin = QVector3D(x, 0, 0);
+            placement.boxMax = QVector3D(x + span, heightScale, 1);
+            placements[i] = placement;
+        }
+        left += width + gap;
+    }
+    return bands;
+}
+
 SpectrumAxesParts axesPartsFor(SpectrumLayout layout, int surface, int count, bool eyeOnLeft)
 {
     SpectrumAxesParts parts;
     if (layout == SpectrumLayout::Single || count <= 1)
         return parts;
+    // Overlay draws axes per band. Individual surfaces still carry markers and annotations.
+    if (layout == SpectrumLayout::Overlay)
+        return {false, false, PowerScale::None};
     parts.labelBesideSurface = true;
     if (layout == SpectrumLayout::SideBySide) {
         const int nearOuter = eyeOnLeft ? 0 : count - 1;

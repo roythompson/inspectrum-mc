@@ -61,9 +61,9 @@ Spectrum3DPanel::Spectrum3DPanel(const QString &title, QWidget *parent)
 {
     layoutComboBox = new QComboBox;
     layoutComboBox->setObjectName(QStringLiteral("spectrum3dLayout"));
-    layoutComboBox->addItems({tr("Single"), tr("Side by side"), tr("Stacked")});
+    layoutComboBox->addItems({tr("Single"), tr("Side by side"), tr("Stacked"), tr("Overlay")});
     layoutComboBox->setToolTip(tr("Show one channel, or every channel shown in the spectrogram "
-                                  "side by side or stacked"));
+                                  "side by side, stacked or overlaid. Use Absolute frequency to separate tuned bands."));
 
     channelComboBox = new QComboBox;
     channelComboBox->setObjectName(QStringLiteral("spectrum3dChannel"));

@@ -111,9 +111,15 @@ void Spectrum3DView::setAxes(int surface, const SpectrumGridAxes &axes, bool sig
     if (surface < 0 || surface >= surfaceCount())
         return;
     SpectrumAxesScene &scene = scenes[static_cast<size_t>(surface)];
+    const bool bandChanged = scene.axes.lowHz != axes.lowHz || scene.axes.highHz != axes.highHz;
     scene.valid = axes.rows > 0;
     scene.axes = axes;
     scene.signedFrequency = signedFrequency;
+    if (bandChanged && currentLayout == SpectrumLayout::Overlay) {
+        updatePlacements();
+        update();
+        return;
+    }
     updateOverlay();
 }
 
@@ -268,6 +274,13 @@ void Spectrum3DView::updatePlacements()
     placements = surfacePlacements(currentLayout, surfaceCount(), heightScale);
     // Single places one surface; the rest still need a placement for prepare(), though they aren't drawn.
     placements.resize(surfaces.size(), SurfacePlacement());
+    overlayBands.clear();
+    if (currentLayout == SpectrumLayout::Overlay && surfaceCount() > 1) {
+        std::vector<FrequencyRange> ranges;
+        for (const auto &scene : scenes)
+            ranges.push_back({scene.axes.lowHz, scene.axes.highHz});
+        overlayBands = placeOverlay(ranges, heightScale, placements);
+    }
     updateOverlay();
 }
 
@@ -332,7 +345,31 @@ void Spectrum3DView::updateOverlay()
         scenes[static_cast<size_t>(index)].labelCeiling =
             annotationLabelCeiling(currentLayout, shown, index, heightScale);
         shownScenes.push_back(scenes[static_cast<size_t>(index)]);
+        if (!overlayBands.empty())
+            shownScenes.back().channelLabel.clear();
         models.push_back(placements[static_cast<size_t>(index)].model);
+    }
+    // Keep hover and annotation coordinates local to each channel. Draw the shared
+    // axes separately so even partially overlapping channels have just one set of ticks.
+    for (size_t i = 0; i < overlayBands.size(); ++i) {
+        const auto &band = overlayBands[i];
+        const auto &source = scenes[band.surfaces.front()];
+        SpectrumAxesScene axis;
+        axis.valid = source.valid;
+        axis.axes = source.axes;
+        axis.axes.lowHz = band.range.lowHz;
+        axis.axes.highHz = band.range.highHz;
+        axis.signedFrequency = source.signedFrequency;
+        axis.powerMin = powerMin;
+        axis.powerMax = powerMax;
+        axis.heightScale = heightScale;
+        axis.parts = axesPartsFor(SpectrumLayout::SideBySide, i, overlayBands.size(), eyeOnLeft);
+        QStringList labels;
+        for (size_t surface : band.surfaces)
+            labels << scenes[surface].channelLabel;
+        axis.channelLabel = labels.join(QStringLiteral(" / "));
+        shownScenes.push_back(std::move(axis));
+        models.push_back(band.model);
     }
     overlay->setScenes(shownScenes, models);
 }

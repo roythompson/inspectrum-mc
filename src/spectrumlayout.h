@@ -13,7 +13,7 @@
 #include "spectrumcamera.h"
 
 // How the 3D panel arranges the channels it shows.
-enum class SpectrumLayout { Single, SideBySide, Stacked };
+enum class SpectrumLayout { Single, SideBySide, Stacked, Overlay };
 
 // Side by side: the space between neighbouring surfaces, as a fraction of the unit width.
 constexpr float sideBySideGap = 0.06f;
@@ -32,6 +32,23 @@ struct SurfacePlacement
 
 // One placement per surface, first channel leftmost or on top. Single always places one.
 std::vector<SurfacePlacement> surfacePlacements(SpectrumLayout layout, int count, float heightScale);
+
+struct FrequencyRange
+{
+    double lowHz;
+    double highHz;
+};
+
+// One shared axis per contiguous band. Surface indices stay in channel order in the view.
+struct OverlayBand
+{
+    FrequencyRange range;
+    std::vector<size_t> surfaces;
+    QMatrix4x4 model;
+};
+
+std::vector<OverlayBand> placeOverlay(const std::vector<FrequencyRange> &ranges, float heightScale,
+                                      std::vector<SurfacePlacement> &placements);
 
 // Which axes one surface draws, so that surfaces that line up share them.
 enum class PowerScale { Full, Ends, None };

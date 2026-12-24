@@ -386,8 +386,14 @@ OpenGL on Linux. Builds with Qt 5, or with Qt older than 6.7, don't have it.
     that peaks never reach the layer above. The camera drops to look across
     the layers; **Reset view** returns to that view. The bottom layer carries
     the frequency and time axes, and each layer shows its Power min and max.
+  - **Overlay** plots the visible channels on one frequency axis. Turn on
+    **Absolute frequency** to see low and high bands side by side, with a
+    small gap for skipped frequencies. Overlapping bands share the same
+    space. The nearest surface hides those behind it. Turn off **Absolute
+    frequency** to compare offsets from each channel’s center frequency.
+    The label for each band lists its channels.
 
-  In both, each surface is labeled with its channel, ticking or unticking a
+  In all multi-channel layouts, ticking or unticking a
   channel in the Controls dock adds or removes its surface, and hovering a
   surface reads that channel's cell, its name first. The badge reads MAX HOLD
   only when every channel shown has every FFT. While playing, every channel

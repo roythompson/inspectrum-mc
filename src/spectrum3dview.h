@@ -80,6 +80,7 @@ private:
 
     std::vector<Surface> surfaces;
     std::vector<SurfacePlacement> placements;
+    std::vector<OverlayBand> overlayBands;
     // One per surface; the shared fields (axes, power, height) are kept the same in all.
     std::vector<SpectrumAxesScene> scenes;
     SpectrumLayout currentLayout = SpectrumLayout::Single;
