@@ -48,6 +48,11 @@ public:
     QString color;
     // The file's transmitter id for this annotation (<namespace>:tx_id), empty when it has none.
     QString transmitterId;
+    QString protocol;
+    QString rfChannel;
+    QString receiverId;
+    QString advertiser;
+    QString accessAddress;
 
     Annotation(range_t<size_t> sampleRange, range_t<double>frequencyRange, QString label,
                QString comment, QString event = QString(), double centerFrequency = 0.0,

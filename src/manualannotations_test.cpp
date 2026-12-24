@@ -238,6 +238,27 @@ void test_an_annotation_colour_is_read_under_the_extension_namespace()
             "the annotation's colour under the extension namespace was not read");
 }
 
+void test_packet_fields()
+{
+    const auto previous = SigMFExtension::prefix();
+    SigMFExtension::prefix() = "gungnir";
+    QTemporaryDir directory;
+    const auto file = writeRecordingWithAnnotationFields(directory.path(), {
+        {"gungnir:protocol", "Example"}, {"gungnir:subprotocol", "Telemetry"},
+        {"gungnir:channel", 0}, {"gungnir:tx_id", "sender"}, {"gungnir:rx_id", "dest"},
+        {"gungnir:advertiser_address", "peer"}, {"gungnir:access_address", "0x12345678"},
+        {"other:protocol", "Ignored"}});
+    InputSource source;
+    source.openFile(file.toUtf8().constData());
+    const auto &packet = source.annotationList.at(0);
+    require(packet.protocol == "Example Telemetry" && packet.rfChannel == "Example ch 0",
+            "protocol or channel was not read from the selected namespace");
+    require(packet.transmitterId == "sender" && packet.receiverId == "dest"
+            && packet.advertiser == "peer" && packet.accessAddress == "0x12345678",
+            "packet address filters lost metadata");
+    SigMFExtension::prefix() = previous;
+}
+
 void test_an_annotation_transmitter_is_read_under_the_extension_namespace()
 {
     QTemporaryDir directory;
@@ -467,6 +488,7 @@ int main()
         test_annotations_are_saved_in_sample_order();
         test_saved_annotation_reopens_as_an_editable_annotation();
         test_recorder_annotations_are_not_editable();
+        test_packet_fields();
         test_an_annotation_colour_is_read_under_the_extension_namespace();
         test_an_annotation_transmitter_is_read_under_the_extension_namespace();
         test_an_absent_or_non_text_annotation_colour_is_empty();

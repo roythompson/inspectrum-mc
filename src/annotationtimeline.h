@@ -16,6 +16,7 @@
 #include <vector>
 
 class AnnotationTimelineOverview;
+class PacketFilterBar;
 class QEvent;
 class QPoint;
 class QPushButton;
@@ -37,6 +38,12 @@ struct AnnotationTimelineEntry
     double frequencyOffsetHz = 0.0;
     int annotationIndex = -1;
     QString utcTime;
+    QString transmitterId;
+    QString protocol;
+    QString rfChannel;
+    QString receiverId;
+    QString advertiser;
+    QString accessAddress;
 };
 
 struct AnnotationTimelineMagnitude
@@ -94,6 +101,7 @@ protected:
 
 private:
     AnnotationTimelineOverview *overview;
+    PacketFilterBar *packetFilters;
     QPushButton *nextAnnotationButton;
     QPushButton *clearFiltersButton;
     QWidget *dockResizeHandle;

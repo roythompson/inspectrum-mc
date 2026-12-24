@@ -63,6 +63,8 @@ const QStringList &fieldNames()
         QStringLiteral("ins"),            QStringLiteral("lane"),
         QStringLiteral("offset"),         QStringLiteral("packet_datetime"),
         QStringLiteral("stream_id_hex"),  QStringLiteral("timeline_length"), QStringLiteral("tx_id"),
+        QStringLiteral("protocol"), QStringLiteral("subprotocol"), QStringLiteral("channel"),
+        QStringLiteral("rx_id"), QStringLiteral("advertiser_address"), QStringLiteral("access_address"),
         QStringLiteral("vrt_state_event_indicators"),
     };
     return names;

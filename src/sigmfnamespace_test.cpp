@@ -145,7 +145,8 @@ void test_the_field_list_names_every_field_read()
 
     for (const char *name : {"adrv", "antenna_role", "antenna_role_label", "color", "datetime", "event", "gps",
                              "gps_status", "ins", "lane", "offset", "packet_datetime", "stream_id_hex",
-                             "timeline_length", "tx_id", "vrt_state_event_indicators"})
+                             "timeline_length", "tx_id", "rx_id", "protocol", "subprotocol", "channel",
+                             "advertiser_address", "access_address", "vrt_state_event_indicators"})
         require(names.contains(QString::fromLatin1(name)), "a field this app reads was missing from the list");
 }
 

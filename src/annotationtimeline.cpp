@@ -8,6 +8,15 @@
 
 #include <QAbstractItemView>
 #include <QColor>
+#include <QCheckBox>
+#include <QCollator>
+#include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
+#include <QMap>
+#include <QSignalBlocker>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QContextMenuEvent>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -925,6 +934,222 @@ private:
     int pressedEntry = -1;
 };
 
+// Packet filters feed the same index sets as the timeline's context menu.
+class PacketFilterBar : public QWidget
+{
+    using Entry = AnnotationTimelineEntry;
+    struct Field {
+        QString Entry::*member;
+        QComboBox *box;
+        QString match;
+        bool exact = false;
+    };
+    std::vector<Field> fields;
+    QScrollArea *protocolArea;
+    QHBoxLayout *protocolRow;
+    QMap<QString, QCheckBox *> protocols;
+    std::function<void()> filtersChanged;
+    QSet<QString> excluded;
+    QTimer debounce;
+
+    void updateProtocols(const std::vector<Entry> &entries)
+    {
+        QSet<QString> present;
+        for (const auto &entry : entries)
+            present.insert(entry.protocol);
+        // The empty key denotes annotations without a declared protocol.
+        excluded.intersect(present);
+        for (auto it = protocols.begin(); it != protocols.end();) {
+            if (!present.contains(it.key())) {
+                delete it.value();
+                it = protocols.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        auto names = present.values();
+        std::sort(names.begin(), names.end());
+        for (const auto &name : names) {
+            if (protocols.contains(name))
+                continue;
+            const QString label = name.isEmpty() ? tr("Other") : name;
+            auto check = new QCheckBox(QString(label).replace('&', "&&"), protocolArea->widget());
+            check->setChecked(true);
+            protocols.insert(name, check);
+            protocolRow->addWidget(check);
+            connect(check, &QCheckBox::toggled, this, [this, name](bool on) {
+                if (on)
+                    excluded.remove(name);
+                else
+                    excluded.insert(name);
+                filtersChanged();
+            });
+        }
+        const bool declared = present.size() > 1 || (!present.empty() && !present.contains(QString()));
+        protocolArea->setVisible(declared);
+        bool hasFields = false;
+        for (const auto &field : fields)
+            hasFields |= field.box->count() > 1;
+        setVisible(declared || hasFields);
+    }
+
+public:
+    PacketFilterBar(QWidget *parent, std::function<void()> changed)
+        : QWidget(parent), filtersChanged(changed)
+    {
+        auto rows = new QVBoxLayout(this);
+        rows->setContentsMargins(0, 0, 0, 0);
+        auto top = new QHBoxLayout;
+        auto ids = new QHBoxLayout;
+        rows->addLayout(top);
+        rows->addLayout(ids);
+        // An arbitrary number of protocols must not force the dock wider.
+        protocolArea = new QScrollArea(this);
+        protocolArea->setFrameShape(QFrame::NoFrame);
+        protocolArea->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        protocolArea->setWidgetResizable(true);
+        auto strip = new QWidget;
+        protocolRow = new QHBoxLayout(strip);
+        protocolRow->setContentsMargins(0, 0, 0, 0);
+        protocolRow->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        protocolRow->setSizeConstraint(QLayout::SetMinimumSize);
+        protocolArea->setWidget(strip);
+        protocolArea->setFixedHeight(QCheckBox("X").sizeHint().height()
+                                     + protocolArea->horizontalScrollBar()->sizeHint().height());
+        top->addWidget(protocolArea, 1);
+        debounce.setSingleShot(true);
+        debounce.setInterval(180);
+        connect(&debounce, &QTimer::timeout, this, changed);
+        auto add = [&](QString title, QString id, QString Entry::*member, bool search) {
+            auto box = new QComboBox(this);
+            box->setObjectName(id);
+            box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            box->setMinimumContentsLength(search ? 8 : 18);
+            box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            box->setToolTip(tr("Counts are distinct packet start times across all streams, before filtering."));
+            if (search) {
+                box->setEditable(true);
+                box->setInsertPolicy(QComboBox::NoInsert);
+                box->setCompleter(nullptr);
+                box->lineEdit()->setClearButtonEnabled(true);
+                box->lineEdit()->setPlaceholderText(title);
+                ids->addWidget(box);
+            } else {
+                top->addWidget(box);
+            }
+            box->addItem(title, QString());
+            fields.push_back({member, box, {}, false});
+            const size_t index = fields.size() - 1;
+            connect(box, QOverload<int>::of(&QComboBox::activated), this,
+                    [this, index, changed](int row) {
+                auto &field = fields[index];
+                field.match = field.box->itemData(row).toString();
+                field.exact = true;
+                if (row == 0 && field.box->isEditable())
+                    field.box->clearEditText();
+                debounce.stop();
+                changed();
+            });
+            if (search) {
+                connect(box->lineEdit(), &QLineEdit::textEdited, this,
+                        [this, index](const QString &text) {
+                    auto &field = fields[index];
+                    field.match = text.trimmed();
+                    field.exact = false;
+                    debounce.start();
+                });
+                // Offer substring matches, including suffixes of long addresses.
+                auto completer = new QCompleter(box->model(), box);
+                completer->setCaseSensitivity(Qt::CaseInsensitive);
+                completer->setFilterMode(Qt::MatchContains);
+                box->setCompleter(completer);
+            }
+        };
+        add(tr("All RF channels"), "packetChannel", &Entry::rfChannel, false);
+        add(tr("All transmitters"), "packetTx", &Entry::transmitterId, true);
+        add(tr("All receivers"), "packetRx", &Entry::receiverId, true);
+        add(tr("Advertiser addresses"), "packetAdvertiser", &Entry::advertiser, true);
+        add(tr("Access addresses"), "packetAA", &Entry::accessAddress, true);
+        hide();
+    }
+
+    void populate(const std::vector<Entry> &entries, bool keepFilters = false)
+    {
+        if (keepFilters) {
+            // Manual edits can add or remove the last unclassified annotation.
+            updateProtocols(entries);
+            return;
+        }
+        reset();
+        for (auto &field : fields) {
+            QMap<QString, QSet<quint64>> times;
+            for (const auto &entry : entries) {
+                const auto &value = entry.*field.member;
+                if (!value.isEmpty())
+                    times[value].insert(entry.sampleStart);
+            }
+            auto box = field.box;
+            const QString title = box->itemText(0);
+            box->clear();
+            box->addItem(title, QString());
+            auto keys = times.keys();
+            if (box->isEditable()) {
+                std::stable_sort(keys.begin(), keys.end(), [&](const QString &a, const QString &b) {
+                    return times.value(a).size() > times.value(b).size();
+                });
+            } else {
+                QCollator collator;
+                collator.setNumericMode(true);
+                std::sort(keys.begin(), keys.end(), collator);
+            }
+            for (const auto &key : keys)
+                box->addItem(QStringLiteral("%1 (%2)").arg(key).arg(times.value(key).size()), key);
+            if (box->isEditable())
+                box->clearEditText();
+            box->setVisible(!keys.empty());
+        }
+        updateProtocols(entries);
+    }
+
+    void reset()
+    {
+        debounce.stop();
+        excluded.clear();
+        for (auto check : protocols) {
+            QSignalBlocker blocker(check);
+            check->setChecked(true);
+        }
+        for (auto &field : fields) {
+            field.match.clear();
+            field.box->setCurrentIndex(0);
+            if (field.box->isEditable())
+                field.box->clearEditText();
+        }
+    }
+
+    int count() const
+    {
+        int n = excluded.size();
+        for (const auto &field : fields)
+            n += !field.match.isEmpty();
+        return n;
+    }
+
+    bool matches(const Entry &entry) const
+    {
+        if (!excluded.empty() && excluded.contains(entry.protocol))
+            return false;
+        for (const auto &field : fields) {
+            if (field.match.isEmpty())
+                continue;
+            const QString &value = entry.*field.member;
+            if (field.exact ? value != field.match : !value.contains(field.match, Qt::CaseInsensitive))
+                return false;
+        }
+        return true;
+    }
+};
+
 AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
     : QDockWidget(title, parent)
 {
@@ -965,12 +1190,14 @@ AnnotationTimeline::AnnotationTimeline(const QString &title, QWidget *parent)
                 }
             });
 
+    packetFilters = new PacketFilterBar(contents, [this] { rebuildFilteredAnnotations(false); });
+    layout->addWidget(packetFilters);
     auto navigationLayout = new QHBoxLayout();
     navigationLayout->setContentsMargins(0, 0, 0, 0);
     clearFiltersButton = new QPushButton(tr("Clear filters"), contents);
     clearFiltersButton->setObjectName(QStringLiteral("clearAnnotationFiltersButton"));
     clearFiltersButton->setToolTip(tr(
-        "Remove annotation filters added from the timeline context menu."));
+        "Reset packet filters and timeline context menu filters."));
     clearFiltersButton->setEnabled(false);
     connect(clearFiltersButton, &QPushButton::clicked,
             this, &AnnotationTimeline::clearAnnotationFilters);
@@ -1107,6 +1334,7 @@ quint64 AnnotationTimeline::setAnnotations(
             return left.channel < right.channel;
         });
     allEntries = std::move(newEntries);
+    packetFilters->populate(allEntries);
     hiddenEvents.clear();
     hiddenLabels.clear();
     hiddenChannels.clear();
@@ -1130,6 +1358,7 @@ void AnnotationTimeline::replaceAnnotations(std::vector<AnnotationTimelineEntry>
             return left.channel < right.channel;
         });
     allEntries = std::move(newEntries);
+    packetFilters->populate(allEntries, true);
     rebuildFilteredAnnotations(false);
 }
 
@@ -1367,7 +1596,8 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
     entries.clear();
     entries.reserve(allEntries.size());
     for (const auto &entry : allEntries) {
-        if ((!shownEvents.empty() && !shownEvents.contains(entry.event))
+        if (!packetFilters->matches(entry)
+            || (!shownEvents.empty() && !shownEvents.contains(entry.event))
             || (!shownLabels.empty() && !shownLabels.contains(entry.label))
             || (!shownChannels.empty() && !shownChannels.contains(entry.channelLabel))
             || (!shownFrequencies.empty()
@@ -1413,7 +1643,7 @@ void AnnotationTimeline::rebuildFilteredAnnotations(bool resetOverview)
 
 int AnnotationTimeline::activeFilterCount() const
 {
-    return hiddenEvents.size() + hiddenLabels.size()
+    return packetFilters->count() + hiddenEvents.size() + hiddenLabels.size()
         + hiddenChannels.size() + shownEvents.size() + shownLabels.size()
         + shownChannels.size() + hiddenFrequencies.size()
         + shownFrequencies.size();
@@ -1534,10 +1764,9 @@ void AnnotationTimeline::showOnlyAnnotationFrequency(double frequencyHz)
 
 void AnnotationTimeline::clearAnnotationFilters()
 {
-    if (hiddenEvents.empty() && hiddenLabels.empty() && hiddenChannels.empty()
-        && shownEvents.empty() && shownLabels.empty() && shownChannels.empty()
-        && hiddenFrequencies.empty() && shownFrequencies.empty())
+    if (!hasActiveFilters())
         return;
+    packetFilters->reset();
     hiddenEvents.clear();
     hiddenLabels.clear();
     hiddenChannels.clear();

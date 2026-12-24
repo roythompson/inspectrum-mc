@@ -260,6 +260,32 @@ The table lists annotations in time order, with these columns: Time, UTC Time,
 
 ### Filtering
 
+For packet collections, select the file's extension namespace when prompted
+(`gungnir` for the host capture tools). The toolbar appears above the timeline.
+
+- Each distinct protocol and optional subprotocol in the metadata gets a
+  checkbox. Select any combination. **Other** covers unclassified annotations
+  in a mixed recording. Scroll horizontally for more choices.
+- **All RF channels** lists the radio protocol and channel number. Wi-Fi 6
+  and BLE 6 are separate choices. The table's Channel column still names
+  the receiver stream.
+- Type part of an ID to search without regard to case, or select an exact ID
+  from a dropdown. Counts show distinct start samples for that ID across
+  the recording, so identical copies on paired antennas count once.
+- **Advertiser addresses** includes requests addressed to the advertiser.
+  **Access addresses** identifies a connection shared by both endpoints.
+  A short 802.15.4 address may be reused on a different network.
+
+These filters combine with the right-click filters and update the table,
+timeline, 2D and 3D plots and **Next annotation**. **Clear filters** resets
+both sets. The toolbar reads top-level annotation fields in the selected
+namespace. For example, `gungnir:protocol` set to `BLE` and
+`gungnir:subprotocol` set to `Advertising` produce **BLE Advertising**.
+Only the protocol is needed to create a checkbox. The optional fields
+`channel`, `tx_id`, `rx_id`, `advertiser_address` and `access_address` use
+the same prefix. Channel numbers are scoped to the base protocol. Older
+files with only nested decoder records need updated metadata for these filters.
+
 Right-click a marker or any cell in a table row:
 
 - **Show only matches** keeps only annotations with that event, label, channel

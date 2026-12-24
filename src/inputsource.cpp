@@ -45,6 +45,25 @@
 
 static const QString manualAnnotationGenerator = QStringLiteral("inspectrum-mc");
 
+// Use structured fields so edits to display labels do not change packet filters.
+static void readPacketFields(const QJsonObject &object, Annotation &annotation)
+{
+    const QString radio = object[SigMFExtension::key("protocol")].toString().trimmed();
+    const QString subtype = object[SigMFExtension::key("subprotocol")].toString().trimmed();
+    annotation.protocol = radio;
+    if (!radio.isEmpty() && !subtype.isEmpty())
+        annotation.protocol += QLatin1Char(' ') + subtype;
+    const auto channel = object[SigMFExtension::key("channel")];
+    const QString number = channel.isDouble() ? QString::number(channel.toDouble(), 'g', 15)
+                                               : channel.toString().trimmed();
+    if (!radio.isEmpty() && !number.isEmpty())
+        annotation.rfChannel = radio + QStringLiteral(" ch ") + number;
+    annotation.transmitterId = object[SigMFExtension::key("tx_id")].toString();
+    annotation.receiverId = object[SigMFExtension::key("rx_id")].toString();
+    annotation.advertiser = object[SigMFExtension::key("advertiser_address")].toString();
+    annotation.accessAddress = object[SigMFExtension::key("access_address")].toString();
+}
+
 static bool isManualAnnotation(const QJsonObject &annotation)
 {
     return annotation["core:generator"].toString() == manualAnnotationGenerator;
@@ -797,8 +816,7 @@ QJsonObject InputSource::readMetaData(const QString &filename)
                     parsedAnnotation.manualId = nextManualId++;
                 parsedAnnotation.color =
                     sigmf_annotation[SigMFExtension::key("color")].toString();
-                parsedAnnotation.transmitterId =
-                    sigmf_annotation[SigMFExtension::key("tx_id")].toString();
+                readPacketFields(sigmf_annotation, parsedAnnotation);
                 if (collectionPositioned)
                     collectionAnnotations.push_back(std::move(parsedAnnotation));
                 else

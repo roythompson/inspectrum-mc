@@ -573,6 +573,12 @@ std::vector<AnnotationTimelineEntry> MainWindow::annotationTimelineEntries(
                 frequency - annotation.centerFrequency,
                 static_cast<int>(annotationIndex),
                 annotation.utcTime,
+                annotation.transmitterId,
+                annotation.protocol,
+                annotation.rfChannel,
+                annotation.receiverId,
+                annotation.advertiser,
+                annotation.accessAddress,
             });
         }
     }
